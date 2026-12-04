@@ -55,3 +55,14 @@
 #define P9VMUNMAP	56
 #define P9VMIMMUTABLE	57
 #define P9VMINHERIT	58
+#define P9GETCWD	59
+#define P9ACCESS	60
+#define P9DUPFD	61
+#define P9WAITANY	62
+#define P9FDCTL		63
+#define P9CLOCK		64
+#define P9UMASK		65
+#define P9UNLINK	66
+#define P9OPEN		67
+#define P9EXECVE	68
+#define P9ENVREAD	69

@@ -635,6 +635,7 @@ newproc(void)
 	p->mach = 0;
 	p->qnext = 0;
 	p->nchild = 0;
+	p->posixumask = 022;
 	p->nwait = 0;
 	p->waitq = 0;
 	p->parent = 0;
@@ -1224,8 +1225,9 @@ haswaitq(void *x)
 	return p->waitq != 0;
 }
 
+/* The legacy await path calls this with nohang == 0. */
 ulong
-pwait(Waitmsg *w)
+pwaitflags(Waitmsg *w, int nohang)
 {
 	ulong cpid;
 	Waitq *wq;
@@ -1239,9 +1241,16 @@ pwait(Waitmsg *w)
 	}
 
 	lock(&up->exl);
+	/* Check ECHILD before the WNOHANG fast path. */
 	if(up->nchild == 0 && up->waitq == 0) {
 		unlock(&up->exl);
 		error(Enochild);
+	}
+	if(nohang && up->waitq == nil) {
+		unlock(&up->exl);
+		qunlock(&up->qwaitr);
+		poperror();
+		return 0;
 	}
 	unlock(&up->exl);
 
@@ -1261,6 +1270,12 @@ pwait(Waitmsg *w)
 	cpid = wq->w.pid;
 	free(wq);
 	return cpid;
+}
+
+ulong
+pwait(Waitmsg *w)
+{
+	return pwaitflags(w, 0);
 }
 
 Proc*

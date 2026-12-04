@@ -1,5 +1,7 @@
 #include <errno.h>
 #include <limits.h>
+#include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 #include <syslog.h>
 #include "native_syscall.h"
@@ -99,3 +101,101 @@ sendsyslog(const char *buf, size_t len, int flags)
     return 0;
 }
 DEF_STRONG(sendsyslog);
+
+/* Existing Plan 9 operations, exposed through the lib10c ABI. */
+int
+chdir(const char *path)
+{
+    return (int)__lib10c_sysresult(P9_CALL(CHDIR, path, 0, 0, 0, 0));
+}
+DEF_STRONG(chdir);
+
+int
+access(const char *path, int mode)
+{
+    if (mode & ~(R_OK | W_OK | X_OK)) {
+        errno = EINVAL;
+        return -1;
+    }
+    return (int)__lib10c_sysresult(P9_CALL(P9ACCESS, path, mode, 0, 0, 0));
+}
+DEF_STRONG(access);
+
+int
+dup(int fd)
+{
+    return (int)__lib10c_sysresult(P9_CALL(P9DUPFD, fd, 0, 0, 0, 0));
+}
+DEF_STRONG(dup);
+
+int
+dup2(int oldfd, int newfd)
+{
+    if (oldfd < 0 || newfd < 0) {
+        errno = EBADF;
+        return -1;
+    }
+    return (int)__lib10c_sysresult(P9_CALL(P9DUPFD, oldfd, newfd, 1, 0, 0));
+}
+DEF_STRONG(dup2);
+
+int
+pipe(int fd[2])
+{
+    /* Plan 9 pipes are bidirectional. The ordinary POSIX read/write pattern
+     * works, but direction enforcement requires a separate FD layer. */
+    return (int)__lib10c_sysresult(P9_CALL(PIPE, fd, 0, 0, 0, 0));
+}
+DEF_STRONG(pipe);
+
+char *
+getcwd(char *buf, size_t size)
+{
+    char *out = buf;
+    size_t cap = size;
+    long n;
+    int saved;
+
+    if (buf != NULL && size == 0) {
+        errno = EINVAL;
+        return NULL;
+    }
+    if (out == NULL) {
+        if (cap == 0) {
+            n = __lib10c_sysresult(P9_CALL(P9GETCWD, 0, 0, 0, 0, 0));
+            if (n < 0)
+                return NULL;
+            cap = (size_t)n;
+        }
+        out = malloc(cap);
+        if (out == NULL)
+            return NULL;
+    }
+    n = __lib10c_sysresult(P9_CALL(P9GETCWD, out, cap, 0, 0, 0));
+    if (n >= 0 && (size_t)n <= cap)
+        return out;
+    saved = n < 0 ? errno : ERANGE;
+    if (buf == NULL)
+        free(out);
+    errno = saved;
+    return NULL;
+}
+DEF_STRONG(getcwd);
+
+size_t
+confstr(int name, char *buf, size_t len)
+{
+    static const char path[] = "/bin";
+    size_t n;
+
+    if (name != _CS_PATH) {
+        errno = EINVAL;
+        return 0;
+    }
+    if (len != 0) {
+        n = len - 1 < sizeof(path) - 1 ? len - 1 : sizeof(path) - 1;
+        memcpy(buf, path, n);
+        buf[n] = '\0';
+    }
+    return sizeof(path);
+}

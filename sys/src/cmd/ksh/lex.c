@@ -1210,11 +1210,16 @@ set_prompt(int to)
 static int
 dopprompt(const char *sp, int ntruncate, const char **spp, int doprint)
 {
-	char strbuf[1024], tmpbuf[1024], *p, *str, nbuf[32], delimiter = '\0';
+	char strbuf[1024], *p, *str, nbuf[32], delimiter = '\0';
+#ifndef P9_NATIVE_BOOT64
+	char tmpbuf[1024];
+#endif
 	int len, c, n, totlen = 0, indelimit = 0, counting = 1, delimitthis;
 	const char *cp = sp;
+#ifndef P9_NATIVE_BOOT64
 	struct tm *tm;
 	time_t t;
+#endif
 
 	if (*cp && cp[1] == '\r') {
 		delimiter = *cp;
@@ -1248,6 +1253,7 @@ dopprompt(const char *sp, int ntruncate, const char **spp, int doprint)
 				strbuf[0] = '\007';
 				strbuf[1] = '\0';
 				break;
+#ifndef P9_NATIVE_BOOT64
 			case 'd':	/* '\' 'd' Dow Mon DD */
 				time(&t);
 				tm = localtime(&t);
@@ -1277,23 +1283,27 @@ dopprompt(const char *sp, int ntruncate, const char **spp, int doprint)
 					strbuf[0] = '\0';
 				cp = strchr(cp + 2, '}');
 				break;
+#endif
 			case 'e':	/* '\' 'e' escape */
 				strbuf[0] = '\033';
 				strbuf[1] = '\0';
 				break;
 			case 'h':	/* '\' 'h' shortened hostname */
-				gethostname(strbuf, sizeof strbuf);
+				if (gethostname(strbuf, sizeof strbuf) == -1)
+					strbuf[0] = '\0';
 				p = strchr(strbuf, '.');
 				if (p)
 					*p = '\0';
 				break;
 			case 'H':	/* '\' 'H' full hostname */
-				gethostname(strbuf, sizeof strbuf);
+				if (gethostname(strbuf, sizeof strbuf) == -1)
+					strbuf[0] = '\0';
 				break;
 			case 'j':	/* '\' 'j' number of jobs */
 				snprintf(strbuf, sizeof strbuf, "%d",
 				    j_njobs());
 				break;
+#ifndef P9_NATIVE_BOOT64
 			case 'l':	/* '\' 'l' basename of tty */
 				p = ttyname(0);
 				if (p)
@@ -1301,6 +1311,7 @@ dopprompt(const char *sp, int ntruncate, const char **spp, int doprint)
 				if (p)
 					strlcpy(strbuf, p, sizeof strbuf);
 				break;
+#endif
 			case 'n':	/* '\' 'n' newline */
 				strbuf[0] = '\n';
 				strbuf[1] = '\0';
@@ -1320,6 +1331,7 @@ dopprompt(const char *sp, int ntruncate, const char **spp, int doprint)
 			case 's':	/* '\' 's' basename $0 */
 				strlcpy(strbuf, kshname, sizeof strbuf);
 				break;
+#ifndef P9_NATIVE_BOOT64
 			case 't':	/* '\' 't' 24 hour HH:MM:SS */
 				time(&t);
 				tm = localtime(&t);
@@ -1356,6 +1368,7 @@ dopprompt(const char *sp, int ntruncate, const char **spp, int doprint)
 				else
 					strbuf[0] = '\0';
 				break;
+#endif
 			case 'u':	/* '\' 'u' username */
 				strlcpy(strbuf, username, sizeof strbuf);
 				break;

@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 #include <sys/types.h>
 
@@ -50,6 +51,7 @@ setprogname(const char *p)
 }
 
 extern int main(int argc, char** argv);
+extern int __lib10c_init_environment(void);
 
 void
 __lib10c_init(int argc, char **argv)
@@ -61,6 +63,11 @@ __lib10c_init(int argc, char **argv)
     setvbuf(stdin,  NULL, _IONBF, 0);
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
+
+    if (__lib10c_init_environment() < 0) {
+        perror("lib10c: environment");
+        _exit(127);
+    }
 #endif
 
     if (atexit(__fini) != 0)

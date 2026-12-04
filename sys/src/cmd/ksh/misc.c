@@ -300,9 +300,11 @@ change_flag(enum sh_flag f,
 		setgroups(1, &gid);
 		setresuid(ksheuid, ksheuid, ksheuid);
 
+#ifndef P9_NATIVE_BOOT64
 		if (pledge("stdio rpath wpath cpath fattr flock getpw proc "
 		    "exec tty", NULL) == -1)
 			bi_errorf("pledge fail");
+#endif
 		dropped_privileges = 1;
 	} else if (f == FPOSIX && newval) {
 		Flag(FBRACEEXPAND) = 0;

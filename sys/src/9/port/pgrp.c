@@ -171,7 +171,8 @@ dupfgrp(Fgrp *f)
 
 	new = smalloc(sizeof(Fgrp));
 	if(f == nil){
-		new->fd = smalloc(DELTAFD*sizeof(Chan*));
+		new->fd = smalloc(DELTAFD*(sizeof(Chan*)+sizeof(uchar)));
+		new->fdflags = (uchar*)(new->fd+DELTAFD);
 		new->nfd = DELTAFD;
 		new->ref = 1;
 		return new;
@@ -183,7 +184,7 @@ dupfgrp(Fgrp *f)
 	i = new->nfd%DELTAFD;
 	if(i != 0)
 		new->nfd += DELTAFD - i;
-	new->fd = malloc(new->nfd*sizeof(Chan*));
+	new->fd = malloc(new->nfd*(sizeof(Chan*)+sizeof(uchar)));
 	if(new->fd == nil){
 		unlock(P9_LOCKPTR(f));
 		free(new);
@@ -191,11 +192,13 @@ dupfgrp(Fgrp *f)
 	}
 	new->ref = 1;
 
+	new->fdflags = (uchar*)(new->fd+new->nfd);
 	new->maxfd = f->maxfd;
 	for(i = 0; i <= f->maxfd; i++) {
 		if(c = f->fd[i]){
 			incref(P9_REFPTR(c));
 			new->fd[i] = c;
+			new->fdflags[i] = f->fdflags[i];
 		}
 	}
 	unlock(P9_LOCKPTR(f));

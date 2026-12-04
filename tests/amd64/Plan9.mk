@@ -177,3 +177,39 @@ vmobject-check: $(BUILD_DIR)/tests/vmobject-host
 	@echo "VM object host test: PASS"
 
 check: vmobject-check
+
+# POSIX FD, directory, and clock regression (run inside the guest).
+include $(CLEAR_VARS)
+LOCAL_MODULE := posix-io
+LOCAL_TARGET := userspace
+LOCAL_SRC_FILES := lib10c_posix_io.c
+LOCAL_OBJ_DIR := $(BUILD_DIR)/obj/posix-io
+LOCAL_CFLAGS := $(BOOT64_USER_CFLAGS) -nostdlibinc
+LOCAL_CRT := crt0-lib10c-amd64
+LOCAL_SYSTEM_STATIC_LIBRARIES := lib10c
+ifeq ($(POSIX_IO_TEST),1)
+LOCAL_INSTALL_IMAGE := kfs
+LOCAL_INSTALL_PATH := /bin
+endif
+include $(BUILD_USER_EXECUTABLE)
+
+.PHONY: posix-io-build
+posix-io-build: $(LOCAL_BUILT_MODULE)
+
+# Exec/environment regression; also works without the ksh module.
+include $(CLEAR_VARS)
+LOCAL_MODULE := posix-exec
+LOCAL_TARGET := userspace
+LOCAL_SRC_FILES := lib10c_posix_exec.c
+LOCAL_OBJ_DIR := $(BUILD_DIR)/obj/posix-exec
+LOCAL_CFLAGS := $(BOOT64_USER_CFLAGS) -nostdlibinc
+LOCAL_CRT := crt0-lib10c-amd64
+LOCAL_SYSTEM_STATIC_LIBRARIES := lib10c
+ifeq ($(POSIX_EXEC_TEST),1)
+LOCAL_INSTALL_IMAGE := kfs
+LOCAL_INSTALL_PATH := /bin
+endif
+include $(BUILD_USER_EXECUTABLE)
+
+.PHONY: posix-exec-build
+posix-exec-build: $(LOCAL_BUILT_MODULE)

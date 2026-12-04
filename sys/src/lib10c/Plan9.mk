@@ -315,6 +315,7 @@ OPENBSD_GEN_SRCS := \
     openbsd/gen/syslog_r.c \
     openbsd/gen/tolower_.c \
     openbsd/gen/toupper_.c \
+    openbsd/gen/time.c \
     openbsd/gen/tree.c \
     openbsd/gen/unvis.c \
     openbsd/gen/verr.c \
@@ -349,7 +350,6 @@ OPENBSD_GDTOA_SRCS := \
 
 OPENBSD_SYS_SRCS := \
     openbsd/sys/canceled.c \
-    openbsd/sys/microtime.c \
     openbsd/sys/posix_madvise.c \
     openbsd/sys/pthread_sigmask.c \
     openbsd/sys/ptrace.c \
@@ -362,12 +362,10 @@ OPENBSD_SYS_SRCS := \
     openbsd/sys/timer_settime.c \
     openbsd/sys/w_accept.c \
     openbsd/sys/w_accept4.c \
-    openbsd/sys/w_clock_gettime.c \
     openbsd/sys/w_closefrom.c \
     openbsd/sys/w_connect.c \
     openbsd/sys/w_fork.c \
     openbsd/sys/w_fsync.c \
-    openbsd/sys/w_gettimeofday.c \
     openbsd/sys/w_msgrcv.c \
     openbsd/sys/w_msgsnd.c \
     openbsd/sys/w_msync.c \
@@ -437,7 +435,13 @@ LOCAL_EXPORT_C_INCLUDE_DIRS := 	$(LOCAL_PATH)/amd64 		\
 LOCAL_SRC_FILES += \
     src/native_syscall.c \
     src/native_io.c \
+    src/native_open.c \
+    src/native_dir.c \
+    src/native_time.c \
+    src/native_process.c \
+    src/native_exec.c \
     src/native_runtime.c \
+    amd64/context.S \
     ../libc/amd64/syscall.S
 
 LOCAL_ASFLAGS += --target=$(TARGET_TRIPLE) -mno-red-zone

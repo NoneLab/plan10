@@ -8,6 +8,7 @@
 #include	"../port/edf.h"
 
 #include	<a.out.h>
+#include "../../libc/9syscall/posixenv.h"
 
 #ifdef P9_NATIVE_EXEC64
 #include "../pc64/exec64.h"
@@ -17,6 +18,7 @@ int	shargs(char*, int, char**);
 
 extern void checkpages(void);
 extern void checkpagerefs(void);
+extern ulong pwaitflags(Waitmsg*, int);
 
 long
 sysr1(ulong*)
@@ -87,6 +89,7 @@ sysrfork(ulong *arg)
 	}
 
 	p = newproc();
+	p->posixumask = up->posixumask;
 
 	p->fpsave = up->fpsave;
 	p->scallnr = up->scallnr;
@@ -220,16 +223,26 @@ l2be(long l)
 	return (cp[0]<<24) | (cp[1]<<16) | (cp[2]<<8) | cp[3];
 }
 
-long
-sysexec(ulong *arg)
+typedef struct Execstate Execstate;
+struct Execstate {
+    Egrp *env;              /* owned until exec commits */
+    char *file;
+    char *elem;
+    char *args;
+    int committed;
+};
+
+/* Caller owns the recovery state, outside the setlabel frame. */
+static __attribute__((noinline)) long
+execimage(ulong *arg, Execstate *state)
 {
 	Segment *s, *ts;
 	ulong t, d, b;
 	int i;
 	Chan *tc;
 	char **argv, **argp;
-	char *a, *charp, *args, *file, *file0;
-	char *progarg[sizeof(Exec)/2+1], *elem, progelem[64];
+	char *a, *charp, *args, *file, *end;
+	char *progarg[sizeof(Exec)/2+1], progelem[64];
 	ulong ssize, spage, nargs, nbytes, n, bssend;
 	int indir;
 #ifdef P9_NATIVE_EXEC64
@@ -247,15 +260,9 @@ sysexec(ulong *arg)
 	Tos *tos;
 
 	indir = 0;
-	elem = nil;
 	validaddr(arg[0], 1, 0);
-	file0 = validnamedup((char*)arg[0], 1);
-	if(waserror()){
-		free(file0);
-		free(elem);
-		nexterror();
-	}
-	file = file0;
+	state->file = validnamedup((char*)arg[0], 1);
+	file = state->file;
 	for(;;){
 		tc = namec(file, Aopen, OEXEC, 0);
 		if(waserror()){
@@ -263,7 +270,7 @@ sysexec(ulong *arg)
 			nexterror();
 		}
 		if(!indir)
-			kstrdup(&elem, up->genbuf);
+			kstrdup(&state->elem, up->genbuf);
 
 #ifdef P9_NATIVE_EXEC64
 		n = devtab[tc->type]->read(tc, execraw, sizeof(execraw), 0);
@@ -317,9 +324,9 @@ sysexec(ulong *arg)
 		validaddr(arg[1], BY2WD, 1);
 		arg[1] += BY2WD;
 		file = progarg[0];
-		if(strlen(elem) >= sizeof progelem)
+		if(strlen(state->elem) >= sizeof progelem)
 			error(Ebadexec);
-		strcpy(progelem, elem);
+		strcpy(progelem, state->elem);
 		progarg[0] = progelem;
 		poperror();
 		cclose(tc);
@@ -360,8 +367,13 @@ sysexec(ulong *arg)
 		if(((ulong)argp&(BY2PG-1)) < BY2WD)
 			validaddr((ulong)argp, BY2WD, 0);
 		validaddr((ulong)a, 1, 0);
-		nbytes += ((char*)vmemchr(a, 0, 0x7FFFFFFF) - a) + 1;
+		end = vmemchr(a, 0, TSTKSIZ*BY2PG);
+		if(end == nil)
+			error("POSIX argument list too large");
+		nbytes += end-a+1;
 		nargs++;
+		if(nbytes > TSTKSIZ*BY2PG || nargs > TSTKSIZ*BY2PG/BY2WD)
+			error("POSIX argument list too large");
 	}
 	ssize = BY2WD*(nargs+1) + ((nbytes+(BY2WD-1)) & ~(BY2WD-1));
 
@@ -386,6 +398,10 @@ sysexec(ulong *arg)
 
 	qlock(&up->seglock);
 	if(waserror()){
+		if(up->seg[ESEG] != nil){
+			putseg(up->seg[ESEG]);
+			up->seg[ESEG] = nil;
+		}
 		qunlock(&up->seglock);
 		nexterror();
 	}
@@ -418,31 +434,33 @@ sysexec(ulong *arg)
 		memmove(charp, *argp++, n);
 		charp += n;
 	}
-	free(file0);
+	*argv = nil;
+	free(state->file);
+	state->file = nil;
 
-	free(up->text);
-	up->text = elem;
-	elem = nil;	/* so waserror() won't free elem */
-	USED(elem);
-
-	/* copy args; easiest from new process's stack */
+	/* Stage the process name and argument display before commit. */
 	n = charp - args;
 	if(n > 128)	/* don't waste too much space on huge arg lists */
 		n = 128;
-	a = up->args;
-	up->args = nil;
-	free(a);
-	up->args = smalloc(n);
-	memmove(up->args, args, n);
-	if(n>0 && up->args[n-1]!='\0'){
+	state->args = smalloc(n ? n : 1);
+	memmove(state->args, args, n);
+	if(n>0 && state->args[n-1]!='\0'){
 		/* make sure last arg is NUL-terminated */
 		/* put NUL at UTF-8 character boundary */
 		for(i=n-1; i>0; --i)
-			if(fullrune(up->args+i, n-i))
+			if(fullrune(state->args+i, n-i))
 				break;
-		up->args[i] = 0;
+		state->args[i] = 0;
 		n = i+1;
 	}
+	/* No fallible environment construction after this point. */
+	state->committed = 1;
+	free(up->text);
+	up->text = state->elem;
+	state->elem = nil;
+	free(up->args);
+	up->args = state->args;
+	state->args = nil;
 	up->nargs = n;
 
 	/*
@@ -472,6 +490,12 @@ sysexec(ulong *arg)
 	f = up->fgrp;
 	for(i=0; i<=f->maxfd; i++)
 		fdclose(i, CCEXEC);
+	if(state->env != nil){
+		Egrp *old = up->egrp;
+		up->egrp = state->env;
+		state->env = nil;
+		closeegrp(old);
+	}
 
 	/* Text.  Shared. Attaches to cache image if possible */
 	/* attachimage returns a locked cache image */
@@ -504,7 +528,6 @@ sysexec(ulong *arg)
 	up->seg[SSEG] = s;
 	qunlock(&up->seglock);
 	poperror();	/* seglock */
-	poperror();	/* elem */
 	s->base = USTKTOP-USTKSIZE;
 	s->top = USTKTOP;
 	relocateseg(s, USTKTOP-TSTKTOP);
@@ -534,6 +557,164 @@ sysexec(ulong *arg)
 		up->procctl = Proc_stopme;
 
 	return execregs(entry, ssize, nargs);
+}
+
+
+/* Build an independent Egrp from a bounded NUL-separated NAME=value list.
+ * No live environment is changed here. The owner cleans partial entries. */
+static void
+execenvbuild(Egrp *eg, char *data, ulong len)
+{
+    char *s, *end, *eq, *nul;
+    Evalue *e;
+    int i, count = 0;
+
+    for(s = data, end = data+len; s < end; s = nul+1){
+        nul = memchr(s, 0, end-s);
+        if(nul == nil)
+            error(Ebadarg);
+        eq = memchr(s, '=', nul-s);
+        if(eq == nil || eq == s || eq-s >= sizeof(up->genbuf))
+            error(Ebadarg);
+        if(nul-eq-1 > P9_ENV_VALUE_MAX)
+            error("POSIX environment too large");
+        if(++count > P9_ENV_COUNT_MAX)
+            error("POSIX environment too large");
+    }
+    if(count == 0)
+        return;
+    eg->ent = smalloc(count*sizeof(eg->ent[0]));
+    eg->ment = count;
+    for(s = data; s < end; s = nul+1){
+        nul = strchr(s, 0);
+        eq = strchr(s, '=');
+        *eq = 0;
+        if(strcmp(s, ".") == 0 || strcmp(s, "..") == 0)
+            error(Ebadarg);
+        validname(s, 0);
+        for(i = 0; i < eg->nent; i++)
+            if(strcmp(eg->ent[i]->name, s) == 0)
+                error(Ebadarg);
+        e = smalloc(sizeof(*e));
+        eg->ent[eg->nent++] = e;
+        kstrdup(&e->name, s);
+        e->len = nul-eq-1;
+        if(e->len){
+            e->value = smalloc(e->len);
+            memmove(e->value, eq+1, e->len);
+        }
+        e->qid.path = ++eg->path;
+        eg->vers++;
+    }
+}
+
+static __attribute__((noinline)) long
+execwithenv(ulong *arg, Execstate *state, int replace)
+{
+    char *data;
+    long ret;
+
+    if(waserror()){
+        if(state->env != nil)
+            closeegrp(state->env);
+        free(state->file);
+        free(state->elem);
+        free(state->args);
+        if(state->committed)
+            pexit("exec failed after commit", 1);
+        nexterror();
+    }
+    if(replace){
+        if(arg[3] > P9_ENV_BYTES_MAX)
+            error("POSIX environment too large");
+        state->env = smalloc(sizeof(Egrp));
+        state->env->ref = 1;
+        if(arg[3]){
+            validaddr(arg[2], arg[3], 0);
+            data = smalloc(arg[3]);
+            if(waserror()){
+                free(data);
+                nexterror();
+            }
+            memmove(data, (void*)arg[2], arg[3]);
+            execenvbuild(state->env, data, arg[3]);
+            poperror();
+            free(data);
+        }
+    }
+    ret = execimage(arg, state);
+    poperror();
+    return ret;
+}
+
+long
+sysexec(ulong *arg)
+{
+    Execstate state;
+    memset(&state, 0, sizeof(state));
+    return execwithenv(arg, &state, 0);
+}
+
+long
+sysp9execve(ulong *arg)
+{
+    Execstate state;
+    memset(&state, 0, sizeof(state));
+    return execwithenv(arg, &state, 1);
+}
+
+/* Snapshot the live Egrp as POSIX strings. Native list/binary variables
+ * with interior NULs (or names containing '=') are not representable.
+ * A single trailing NUL from native rc is accepted. */
+long
+sysp9envread(ulong *arg)
+{
+    Egrp *eg = up->egrp;
+    Evalue *e;
+    char *buf;
+    ulong cap, used, name, value, n;
+    int i;
+
+    cap = arg[1];
+    if(cap == 0 || cap > P9_ENV_BYTES_MAX)
+        error(Ebadarg);
+    validaddr(arg[0], cap, 1);
+    buf = smalloc(cap);
+    if(waserror()){
+        free(buf);
+        nexterror();
+    }
+    rlock(&eg->_p9_rwlock);
+    used = 0;
+    n = 0;
+    for(i = 0; i < eg->nent; i++){
+        e = eg->ent[i];
+        if(e->name[0] == 0 || strchr(e->name, '=') != nil)
+            continue;
+        name = strlen(e->name);
+        value = e->len;
+        if(value && e->value[value-1] == 0)
+            value--;
+        if(value && memchr(e->value, 0, value) != nil)
+            continue;
+        if(name+value+2 > cap-used || ++n > P9_ENV_COUNT_MAX){
+            runlock(&eg->_p9_rwlock);
+            error("POSIX environment too large");
+        }
+        memmove(buf+used, e->name, name);
+        used += name;
+        buf[used++] = '=';
+        if(value){
+            memmove(buf+used, e->value, value);
+            used += value;
+        }
+        buf[used++] = 0;
+    }
+    runlock(&eg->_p9_rwlock);
+    memmove((void*)arg[0], buf, used);
+    poperror();
+    free(buf);
+    return used;
 }
 
 int
@@ -669,6 +850,60 @@ sysawait(ulong *arg)
 		w.msg);
 
 	return i;
+}
+
+/*
+ * Native wait-any extension. Return the child PID (not the size of a
+ * formatted wait string), zero for a pending child in nonblocking mode.
+ * Existing AWAIT remains unchanged.
+ *
+ * A normal lib10c _exit encodes a nonzero low byte in the native exit
+ * string. Legacy/native error strings map to exit code 1. Termination
+ * by a POSIX signal is not distinguishable until signal support lands.
+ */
+static int
+p9waitstatus(Waitmsg *w)
+{
+	char *p;
+	uint code;
+
+	if(w->msg[0] == 0)
+		return 0;
+	p = strrchr(w->msg, ':');
+	if(p == nil || p[1] != ' ')
+		return 1<<8;
+	p += 2;
+	if(*p < '0' || *p > '9')
+		return 1<<8;
+	code = 0;
+	while(*p >= '0' && *p <= '9'){
+		code = code*10 + *p++ - '0';
+		if(code > 255)
+			return 1<<8;
+	}
+	if(*p != 0 || code == 0)
+		return 1<<8;
+	return code<<8;
+}
+
+long
+sysp9waitany(ulong *arg)
+{
+	Waitmsg w;
+	ulong pid;
+	int *status;
+
+	if(arg[1] > 1)
+		error(Ebadarg);
+	status = (int*)arg[0];
+	if(status != nil){
+		validaddr(arg[0], sizeof(*status), 1);
+		validalign(arg[0], sizeof(*status));
+	}
+	pid = pwaitflags(&w, arg[1] != 0);
+	if(pid != 0 && status != nil)
+		*status = p9waitstatus(&w);
+	return pid;
 }
 
 void
@@ -1190,4 +1425,40 @@ sysnsec(ulong *arg)
 	*(vlong*)arg[0] = todget(nil);
 
 	return 0;
+}
+
+/* Private Plan10 clock ABI: 0 = realtime, 1 = monotonic tick clock.
+ * The latter does not depend on wall-clock adjustments. */
+long
+sysp9clock(ulong *arg)
+{
+    uvlong ticks;
+    vlong ns;
+
+    validaddr(arg[1], sizeof(ns), 1);
+    validalign(arg[1], sizeof(ns));
+    switch(arg[0]){
+    case 0:
+        ns = todget(nil);
+        break;
+    case 1:
+        ticks = MACHP(0)->ticks;
+        ns = (ticks/HZ)*1000000000ULL +
+            (ticks%HZ)*1000000000ULL/HZ;
+        break;
+    default:
+        error(Ebadarg);
+    }
+    *(vlong*)arg[1] = ns;
+    return 0;
+}
+
+/* -1 queries without changing the mask; other values exchange it. */
+long
+sysp9umask(ulong *arg)
+{
+    uint old = up->posixumask;
+    if(arg[0] != ~0UL)
+        up->posixumask = arg[0] & 0777;
+    return old;
 }

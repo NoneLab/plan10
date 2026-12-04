@@ -41,6 +41,12 @@ WRAP(fork)(void)
 	struct atfork_fn *p;
 	pid_t newid;
 
+#ifdef P9_LIB10C_BOOTSTRAP
+	/* No TLS/TIB or multi-threaded fork semantics in this build. */
+	if (__isthreaded)
+		__builtin_trap();
+#endif
+
 	/*
 	 * In the common case the list is empty; remain async-signal-safe
 	 * then by skipping the locking and just forking
@@ -49,8 +55,10 @@ WRAP(fork)(void)
 		if (_thread_cb.tc_fork != NULL)
 			return _thread_cb.tc_fork();
 		newid = fork();
+#ifndef P9_LIB10C_BOOTSTRAP
 		if (newid == 0)
 			TIB_GET()->tib_tid = getthrid();
+#endif
 		return newid;
 	}
 
@@ -63,8 +71,10 @@ WRAP(fork)(void)
 		newid = _thread_cb.tc_fork();
 	else {
 		newid = fork();
+#ifndef P9_LIB10C_BOOTSTRAP
 		if (newid == 0)
 			TIB_GET()->tib_tid = getthrid();
+#endif
 	}
 
 	if (newid == 0) {

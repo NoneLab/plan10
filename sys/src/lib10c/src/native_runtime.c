@@ -17,8 +17,8 @@ getpagesize(void)
 }
 DEF_WEAK(getpagesize);
 
-pid_t
-getpid(void)
+static pid_t
+read_pid(const char *path, int allow_zero)
 {
     char buf[32];
     long fd, n;
@@ -26,7 +26,7 @@ getpid(void)
     int saved_errno, i = 0, start;
 
     /* Same native device as libc/9sys/getpid.c; no PID caching across rfork. */
-    fd = __lib10c_sysresult(P9_CALL(OPEN, "#c/pid", 0, 0, 0, 0));
+    fd = __lib10c_sysresult(P9_CALL(OPEN, path, 0, 0, 0, 0));
     if (fd < 0)
         return (pid_t)-1;
     n = HIDDEN(read)((int)fd, buf, sizeof(buf) - 1);
@@ -49,7 +49,7 @@ getpid(void)
         }
         pid = pid * 10 + digit;
     }
-    if (i == start || pid == 0) {
+    if (i == start || (!allow_zero && pid == 0)) {
         errno = EIO;
         return (pid_t)-1;
     }
@@ -61,7 +61,28 @@ getpid(void)
     }
     return (pid_t)pid;
 }
+pid_t
+getpid(void)
+{
+    return read_pid("#c/pid", 0);
+}
 DEF_STRONG(getpid);
+
+pid_t
+getppid(void)
+{
+    return read_pid("#c/ppid", 1);
+}
+DEF_STRONG(getppid);
+
+/* Until native POSIX threads exist, one Proc is one thread. */
+pid_t
+getthrid(void)
+{
+    return getpid();
+}
+DEF_STRONG(getthrid);
+
 
 void
 _exit(int status)

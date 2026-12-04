@@ -75,4 +75,20 @@ PROTO_NORMAL(_thread_canceled);
 	LEAVE_CANCEL_POINT_INNER(_tib, can_cancel);			\
     }
 
+#ifdef P9_LIB10C_BOOTSTRAP
+/*
+ * The native single-thread bootstrap has no installed TCB/TIB.
+ * Keep the lexical scope of the cancellation-point macros, but do not
+ * access FS-relative state until the thread runtime is initialized.
+ */
+#undef ENTER_CANCEL_POINT
+#undef LEAVE_CANCEL_POINT
+#define ENTER_CANCEL_POINT(can_cancel) { \
+    if (__isthreaded) __builtin_trap(); \
+    (void)(can_cancel)
+#define LEAVE_CANCEL_POINT(can_cancel) \
+    (void)(can_cancel); \
+}
+#endif
+
 #endif /* _CANCEL_H_ */

@@ -24,7 +24,9 @@
 
 X_chars edchars;
 
+#ifndef P9_NATIVE_BOOT64
 static void x_sigwinch(int);
+#endif
 volatile sig_atomic_t got_sigwinch;
 static void check_sigwinch(void);
 
@@ -48,25 +50,30 @@ x_init(void)
 	/* default value for deficient systems */
 	edchars.werase = 027;	/* ^W */
 
+#ifndef P9_NATIVE_BOOT64
 	if (setsig(&sigtraps[SIGWINCH], x_sigwinch, SS_RESTORE_ORIG|SS_SHTRAP))
 		sigtraps[SIGWINCH].flags |= TF_SHELL_USES;
 	got_sigwinch = 1; /* force initial check */
 	check_sigwinch();
+#endif
 
 #ifdef EMACS
 	x_init_emacs();
 #endif /* EMACS */
 }
 
+#ifndef P9_NATIVE_BOOT64
 static void
 x_sigwinch(int sig)
 {
 	got_sigwinch = 1;
 }
+#endif
 
 static void
 check_sigwinch(void)
 {
+#ifndef P9_NATIVE_BOOT64
 	if (got_sigwinch) {
 		struct winsize ws;
 
@@ -91,6 +98,9 @@ check_sigwinch(void)
 				setint(vp, (int64_t) ws.ws_row);
 		}
 	}
+#else
+	got_sigwinch = 0;
+#endif
 }
 
 /*

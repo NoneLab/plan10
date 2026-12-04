@@ -901,9 +901,13 @@ const struct builtin shbuiltins [] = {
 	{"+read", c_read},
 	{"test", c_test},
 	{"+true", c_label},
+#ifndef P9_NATIVE_BOOT64
 	{"ulimit", c_ulimit},
+#endif
 	{"+umask", c_umask},
 	{"*=unset", c_unset},
+#ifndef P9_NATIVE_BOOT64
 	{"suspend", c_suspend},
+#endif
 	{NULL, NULL}
 };

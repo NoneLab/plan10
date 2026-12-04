@@ -38,11 +38,13 @@ growfd(Fgrp *f, int fd)	/* fd is always >= 0 */
 		print("no free file descriptors\n");
 		return -1;
 	}
-	newfd = malloc((f->nfd+DELTAFD)*sizeof(Chan*));
+	newfd = malloc((f->nfd+DELTAFD)*(sizeof(Chan*)+sizeof(uchar)));
 	if(newfd == 0)
 		goto Exhausted;
 	oldfd = f->fd;
 	memmove(newfd, oldfd, f->nfd*sizeof(Chan*));
+	memmove((uchar*)(newfd+f->nfd+DELTAFD), f->fdflags, f->nfd);
+	f->fdflags = (uchar*)(newfd+f->nfd+DELTAFD);
 	f->fd = newfd;
 	free(oldfd);
 	f->nfd += DELTAFD;
@@ -70,8 +72,8 @@ findfreefd(Fgrp *f, int start)
 	return fd;
 }
 
-int
-newfd(Chan *c)
+static int
+newfdflags(Chan *c, uchar flags)
 {
 	int fd;
 	Fgrp *f;
@@ -86,8 +88,15 @@ newfd(Chan *c)
 	if(fd > f->maxfd)
 		f->maxfd = fd;
 	f->fd[fd] = c;
+	f->fdflags[fd] = flags;
 	unlockfgrp(f);
 	return fd;
+}
+
+int
+newfd(Chan *c)
+{
+    return newfdflags(c, 0);
 }
 
 int
@@ -111,6 +120,7 @@ newfd2(int fd[2], Chan *c[2])
 		f->maxfd = fd[1];
 	f->fd[fd[0]] = c[0];
 	f->fd[fd[1]] = c[1];
+	f->fdflags[fd[0]] = f->fdflags[fd[1]] = 0;
 	unlockfgrp(f);
 
 	return 0;
@@ -167,6 +177,123 @@ openmode(ulong o)
 	if(o == OEXEC)
 		return OREAD;
 	return o;
+}
+
+/* Return the required size (including NUL). A short buffer is not written.
+ * Unlike FD2PATH this needs no temporary fd and cannot silently truncate. */
+long
+sysp9getcwd(ulong *arg)
+{
+	char *path;
+	ulong n;
+
+	if(up->dot == nil || up->dot->path == nil)
+		error(Enonexist);
+	path = chanpath(up->dot);
+	n = strlen(path)+1;
+	if(arg[1] >= n){
+		validaddr(arg[0], n, 1);
+		memmove((void*)arg[0], path, n);
+	}
+	return n;
+}
+
+/* Legacy descriptors retain Chan-level CCEXEC semantics until explicitly
+ * overridden by a POSIX fd operation. */
+enum { FdOverride = 0x80, FdCloexec = 1 };
+
+static int
+fdcloexec(Fgrp *f, int fd)
+{
+    if(f->fdflags[fd] & FdOverride)
+        return (f->fdflags[fd] & FdCloexec) != 0;
+    return (f->fd[fd]->flag & CCEXEC) != 0;
+}
+
+/* Private fdctl: 0=getfd, 1=setfd, 2=get access mode. */
+long
+sysp9fdctl(ulong *arg)
+{
+    Fgrp *f = up->fgrp;
+    int fd, ret;
+
+    if(arg[0] > 0x7fffffffUL)
+        error(Ebadfd);
+    if(arg[1] > 2)
+        error(Ebadarg);
+    fd = arg[0];
+    if(arg[1] == 1 && arg[2] > 1)
+        error(Ebadarg);
+    lock(P9_LOCKPTR(f));
+    if(fd >= f->nfd || f->fd[fd] == nil){
+        unlockfgrp(f);
+        error(Ebadfd);
+    }
+    ret = 0;
+    switch(arg[1]){
+    case 0:
+        ret = fdcloexec(f, fd);
+        break;
+    case 1:
+        f->fdflags[fd] = FdOverride | arg[2];
+        break;
+    case 2:
+        ret = f->fd[fd]->mode;
+        break;
+    }
+    unlockfgrp(f);
+    return ret;
+}
+
+/* Duplicate into first free fd >= minimum, or exact fd.
+ * arg[3] requests atomic close-on-exec on the new descriptor. */
+long
+sysp9dupfd(ulong *arg)
+{
+	Fgrp *f;
+	Chan *c, *old;
+	int fd, min, exact;
+
+	if(arg[0] > 0x7fffffffUL)
+		error(Ebadfd);
+	if(arg[2] > 1 || arg[3] > 1 || (arg[2] && arg[3]))
+		error(Ebadarg);
+	exact = arg[2];
+	if(arg[1] >= 5000)
+		error(exact ? Ebadfd : Ebadarg);
+	min = arg[1];
+	c = fdtochan(arg[0], -1, 0, 1);
+	if(exact && arg[0] == arg[1]){
+		cclose(c);
+		return min;
+	}
+	if(waserror()){
+		cclose(c);
+		nexterror();
+	}
+	f = up->fgrp;
+	lock(P9_LOCKPTR(f));
+	while(min >= f->nfd){
+		if(growfd(f, f->nfd) < 0){
+			unlockfgrp(f);
+			error(Enofd);
+		}
+	}
+	fd = exact ? min : findfreefd(f, min);
+	if(fd < 0){
+		unlockfgrp(f);
+		error(Enofd);
+	}
+	old = f->fd[fd];
+	f->fd[fd] = c;
+	f->fdflags[fd] = FdOverride | arg[3];
+	if(fd > f->maxfd)
+		f->maxfd = fd;
+	unlockfgrp(f);
+	poperror();
+	if(old)
+		cclose(old);
+	return fd;
 }
 
 long
@@ -244,6 +371,8 @@ sysdup(ulong *arg)
 
 		oc = f->fd[fd];
 		f->fd[fd] = c;
+		if(fd != (int)arg[0])
+			f->fdflags[fd] = 0;
 		unlockfgrp(f);
 		if(oc)
 			cclose(oc);
@@ -281,6 +410,42 @@ sysopen(ulong *arg)
 	return fd;
 }
 
+/* POSIX open/create, with descriptor flags installed before publication.
+ * arg[2] selects exclusive creation, arg[4] is (CLOEXEC | DIRECTORY<<1).
+ * Keep the legacy OPEN and CREATE entry points unchanged. */
+long
+sysp9open(ulong *arg)
+{
+    Chan *c;
+    int fd, mode, create, flags;
+
+    if(arg[2] > 1 || arg[4] > 3 || (arg[1] & ~(3UL|OTRUNC)))
+        error(Ebadarg);
+    mode = arg[1];
+    create = arg[2];
+    flags = arg[4];
+    if((mode&3) == OEXEC || ((flags&2) && (create || mode != OREAD)))
+        error(Ebadarg);
+    validaddr(arg[0], 1, 0);
+    if(create)
+        c = namec((char*)arg[0], Acreate, mode|OEXCL,
+            arg[3] & 0777 & ~up->posixumask);
+    else
+        c = namec((char*)arg[0], Aopen, mode, 0);
+    if(waserror()){
+        cclose(c);
+        nexterror();
+    }
+    if((flags&2) && !(c->qid.type&QTDIR))
+        error(Enotdir);
+    fd = newfdflags(c, FdOverride | (flags&FdCloexec));
+    if(fd < 0)
+        error(Enofd);
+    poperror();
+    return fd;
+}
+
+
 void
 fdclose(int fd, int flag)
 {
@@ -296,12 +461,13 @@ fdclose(int fd, int flag)
 		return;
 	}
 	if(flag){
-		if(c==0 || !(c->flag&flag)){
+		if(flag == CCEXEC ? !fdcloexec(f, fd) : !(c->flag&flag)){
 			unlock(P9_LOCKPTR(f));
 			return;
 		}
 	}
 	f->fd[fd] = 0;
+	f->fdflags[fd] = 0;
 	if(fd == f->maxfd)
 		for(i=fd; --i>=0 && f->fd[i]==0; )
 			f->maxfd = i;
@@ -990,6 +1156,70 @@ sysstat(ulong *arg)
 	return l;
 }
 
+/* Return zero after checking permission, or the required stat size if the
+ * device returned a short stat record. The caller retries once. */
+static int
+accessmode(Chan *c, int mode, int cap)
+{
+	Dir d;
+	uchar *buf;
+	int n, need;
+
+	buf = smalloc(2*cap);
+	if(waserror()){
+		free(buf);
+		nexterror();
+	}
+	n = devtab[c->type]->stat(c, buf, cap);
+	need = 0;
+	if(n == BIT16SZ){
+		need = GBIT16(buf)+BIT16SZ;
+		if(need <= cap)
+			error(Eshortstat);
+	}else{
+		if(n < BIT16SZ || n > cap ||
+		   convM2D(buf, n, &d, (char*)buf+cap) == 0)
+			error(Eshortstat);
+		if(mode & 4)
+			devpermcheck(d.uid, d.mode, OREAD);
+		if(mode & 2)
+			devpermcheck(d.uid, d.mode, OWRITE);
+		if(mode & 1)
+			devpermcheck(d.uid, d.mode, OEXEC);
+	}
+	poperror();
+	free(buf);
+	return need;
+}
+
+/* Advisory access check in the native string-user permission model.
+ * Never open, create, truncate or remove a file to test permission.
+ * Remote 9P servers may apply additional policy when a file is opened. */
+long
+sysp9access(ulong *arg)
+{
+	Chan *c;
+	int need, mode;
+
+	if(arg[1] & ~7UL)
+		error(Ebadarg);
+	mode = arg[1];
+	validaddr(arg[0], 1, 0);
+	c = namec((char*)arg[0], Aaccess, 0, 0);
+	if(waserror()){
+		cclose(c);
+		nexterror();
+	}
+	if(mode != 0){
+		need = accessmode(c, mode, 1024);
+		if(need != 0 && accessmode(c, mode, need) != 0)
+			error(Eshortstat);
+	}
+	poperror();
+	cclose(c);
+	return 0;
+}
+
 long
 syschdir(ulong *arg)
 {
@@ -1155,13 +1385,17 @@ syscreate(ulong *arg)
 	return fd;
 }
 
-long
-sysremove(ulong *arg)
+static long
+removefile(ulong *arg, int onlyfile)
 {
 	Chan *c;
 
 	validaddr(arg[0], 1, 0);
 	c = namec((char*)arg[0], Aremove, 0, 0);
+	if(onlyfile && (c->qid.type & QTDIR)){
+		cclose(c);
+		error(Eisdir);
+	}
 	/*
 	 * Removing mount points is disallowed to avoid surprises
 	 * (which should be removed: the mount point or the mounted Chan?).
@@ -1184,6 +1418,18 @@ sysremove(ulong *arg)
 	poperror();
 	cclose(c);
 	return 0;
+}
+
+long
+sysremove(ulong *arg)
+{
+    return removefile(arg, 0);
+}
+
+long
+sysp9unlink(ulong *arg)
+{
+    return removefile(arg, 1);
 }
 
 static long

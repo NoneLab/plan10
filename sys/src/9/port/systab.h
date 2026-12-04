@@ -54,6 +54,17 @@ Syscall syspread;
 Syscall syspwrite;
 Syscall systsemacquire;
 Syscall sysnsec;
+Syscall sysp9getcwd;
+Syscall sysp9access;
+Syscall sysp9dupfd;
+Syscall sysp9waitany;
+Syscall sysp9fdctl;
+Syscall sysp9clock;
+Syscall sysp9umask;
+Syscall sysp9unlink;
+Syscall sysp9open;
+Syscall sysp9execve;
+Syscall sysp9envread;
 Syscall	sysdeath;
 #ifdef PTE_NOEXEC
 Syscall sysp9vmmap;
@@ -116,6 +127,17 @@ Syscall *systab[]={
 	[PWRITE]	syspwrite,
 	[TSEMACQUIRE]	systsemacquire,
 	[NSEC]		sysnsec,
+	[P9GETCWD]	sysp9getcwd,
+	[P9ACCESS]	sysp9access,
+	[P9DUPFD]	sysp9dupfd,
+	[P9WAITANY]	sysp9waitany,
+	[P9FDCTL]	sysp9fdctl,
+	[P9CLOCK]	sysp9clock,
+	[P9UMASK]	sysp9umask,
+	[P9UNLINK]	sysp9unlink,
+	[P9OPEN]	sysp9open,
+	[P9EXECVE]	sysp9execve,
+	[P9ENVREAD]	sysp9envread,
 #ifdef PTE_NOEXEC
 	[P9VMMAP]	 sysp9vmmap,
 	[P9VMPROTECT]	 sysp9vmprotect,
@@ -178,6 +200,17 @@ char *sysctab[]={
 	[PWRITE]	"Pwrite",
 	[TSEMACQUIRE]	"Tsemacquire",
 	[NSEC]		"Nsec",
+	[P9GETCWD]	"Getcwd",
+	[P9ACCESS]	"Access",
+	[P9DUPFD]	"Dupfd",
+	[P9WAITANY]	"Waitany",
+	[P9FDCTL]	"Fdctl",
+	[P9CLOCK]	"Clock",
+	[P9UMASK]	"Umask",
+	[P9UNLINK]	"Unlink",
+	[P9OPEN]	"Posixopen",
+	[P9EXECVE]	"Execve",
+	[P9ENVREAD]	"Envread",
 #ifdef PTE_NOEXEC
 	[P9VMMAP]	 "Vmmap",
 	[P9VMPROTECT]	 "Vmprotect",

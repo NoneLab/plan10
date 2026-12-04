@@ -614,6 +614,7 @@ struct Fgrp
 {
 	P9_EMBED_REF;
 	Chan	**fd;
+	uchar	*fdflags;		/* POSIX override: bit 7 valid, bit 0 close-on-exec */
 	int	nfd;			/* number allocated */
 	int	maxfd;			/* highest fd in use */
 	int	exceed;			/* debugging */
@@ -787,6 +788,7 @@ struct Proc
 	Fgrp	*closingfgrp;	/* used during teardown */
 
 	ulong	parentpid;
+	uint	posixumask;		/* applied only by POSIX creation wrappers */
 	ulong	time[6];	/* User, Sys, Real; child U, S, R */
 
 	uvlong	kentry;		/* Kernel entry time stamp (for profiling) */

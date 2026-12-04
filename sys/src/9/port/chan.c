@@ -1313,15 +1313,30 @@ nameerror(char *name, char *err)
  * can attach the correct name.  Sysstat and sys_stat need the
  * correct name so they can rewrite the stat info.
  */
-Chan*
-namec(char *aname, int amode, int omode, ulong perm)
+/*
+ * The recovery state lives in namec()'s frame, not in the function
+ * containing setlabel().  Clang may restore or discard changed local
+ * variables on a non-local return, even with returns_twice.
+ */
+typedef struct Namecstate Namecstate;
+struct Namecstate
+{
+	Chan	*c;
+	Chan	*cnew;
+	Mhead	*m;
+	Path	*path;		/* untransferred path reference */
+	Elemlist e;
+};
+
+#if defined(__clang__) && defined(__x86_64__)
+__attribute__((noinline))
+#endif
+static Chan*
+namec0(char *aname, int amode, int omode, ulong perm, Namecstate *ns)
 {
 	int len, n, t, nomount;
-	Chan *c, *cnew;
-	Path *path;
-	Elemlist e;
+	Elemlist *e = &ns->e;
 	Rune r;
-	Mhead *m;
 	char *createerr, tmperrbuf[ERRMAX];
 	char *name;
 
@@ -1343,8 +1358,8 @@ namec(char *aname, int amode, int omode, ulong perm)
 	nomount = 0;
 	switch(name[0]){
 	case '/':
-		c = up->slash;
-		incref(P9_REFPTR(c));
+		ns->c = up->slash;
+		incref(P9_REFPTR(ns->c));
 		break;
 	
 	case '#':
@@ -1380,88 +1395,97 @@ namec(char *aname, int amode, int omode, ulong perm)
 			error(Ebadsharp);
 		if(debugstart && !devtab[t]->attached)
 			print("#%C...", devtab[t]->dc);
-		c = devtab[t]->attach(up->genbuf+n);
-		if(debugstart && c != nil)
+		ns->c = devtab[t]->attach(up->genbuf+n);
+		if(debugstart && ns->c != nil)
 			devtab[t]->attached = 1;
 		break;
 
 	default:
-		c = up->dot;
-		incref(P9_REFPTR(c));
+		ns->c = up->dot;
+		incref(P9_REFPTR(ns->c));
 		break;
 	}
 
-	e.aname = aname;
-	e.prefix = name - aname;
-	e.name = nil;
-	e.elems = nil;
-	e.off = nil;
-	e.nelems = 0;
-	e.nerror = 0;
+	e->aname = aname;
+	e->prefix = name - aname;
+	e->name = nil;
+	e->elems = nil;
+	e->off = nil;
+	e->nelems = 0;
+	e->nerror = 0;
+	ns->m = nil;
+	ns->path = nil;
 	if(waserror()){
-		cclose(c);
-		free(e.name);
-		free(e.elems);
+		if(ns->m != nil)
+			putmhead(ns->m);
+		if(ns->path != nil)
+			pathclose(ns->path);
+		cclose(ns->c);
+		free(e->name);
+		free(e->elems);
 		/*
 		 * Prepare nice error, showing first e.nerror elements of name.
 		 */
-		if(e.nerror == 0)
+		if(e->off == nil || e->nerror <= 0 || e->nerror > e->nelems){
+			free(e->off);
 			nexterror();
+		}
 		strcpy(tmperrbuf, up->errstr);
-		if(e.off[e.nerror]==0)
+		if(e->off[e->nerror]==0)
 			print("nerror=%d but off=%d\n",
-				e.nerror, e.off[e.nerror]);
+				e->nerror, e->off[e->nerror]);
 		if(0 && chandebug)
-			print("showing %d+%d/%d (of %d) of %s (%d %d)\n", e.prefix, e.off[e.nerror], e.nerror, e.nelems, aname, e.off[0], e.off[1]);
-		len = e.prefix+e.off[e.nerror];
-		free(e.off);
+			print("showing %d+%d/%d (of %d) of %s (%d %d)\n", e->prefix, e->off[e->nerror], e->nerror, e->nelems, aname, e->off[0], e->off[1]);
+		len = e->prefix+e->off[e->nerror];
+		free(e->off);
 		namelenerror(aname, len, tmperrbuf);
 	}
 
 	/*
 	 * Build a list of elements in the name.
 	 */
-	parsename(name, &e);
+	parsename(name, e);
 
 	/*
 	 * On create, ....
 	 */
 	if(amode == Acreate){
 		/* perm must have DMDIR if last element is / or /. */
-		if(e.mustbedir && !(perm&DMDIR)){
-			e.nerror = e.nelems;
+		if(e->mustbedir && !(perm&DMDIR)){
+			e->nerror = e->nelems;
 			error("create without DMDIR");
 		}
 
 		/* don't try to walk the last path element just yet. */
-		if(e.nelems == 0)
+		if(e->nelems == 0)
 			error(Eexist);
-		e.nelems--;
+		e->nelems--;
 	}
 
-	if(walk(&c, e.elems, e.nelems, nomount, &e.nerror) < 0){
-		if(e.nerror < 0 || e.nerror > e.nelems){
-			print("namec %s walk error nerror=%d\n", aname, e.nerror);
-			e.nerror = 0;
+	if(walk(&ns->c, e->elems, e->nelems, nomount, &e->nerror) < 0){
+		if(e->nerror < 0 || e->nerror > e->nelems){
+			print("namec %s walk error nerror=%d\n", aname, e->nerror);
+			e->nerror = 0;
 		}
 		nexterror();
 	}
 
-	if(e.mustbedir && !(c->qid.type&QTDIR))
+	if(e->mustbedir && !(ns->c->qid.type&QTDIR))
 		error("not a directory");
 
-	if(amode == Aopen && (omode&3) == OEXEC && (c->qid.type&QTDIR))
+	if(amode == Aopen && (omode&3) == OEXEC && (ns->c->qid.type&QTDIR))
 		error("cannot exec directory");
 
 	switch(amode){
 	case Abind:
 		/* no need to maintain path - cannot dotdot an Abind */
-		m = nil;
+		ns->m = nil;
 		if(!nomount)
-			domount(&c, &m, nil);
-		if(c->umh != nil)
-			putmhead(c->umh);
-		c->umh = m;
+			domount(&ns->c, &ns->m, nil);
+		if(ns->c->umh != nil)
+			putmhead(ns->c->umh);
+		ns->c->umh = ns->m;
+		ns->m = nil;
 		break;
 
 	case Aaccess:
@@ -1469,53 +1493,55 @@ namec(char *aname, int amode, int omode, ulong perm)
 	case Aopen:
 	Open:
 		/* save&update the name; domount might change c */
-		path = c->path;
-		incref(P9_REFPTR(path));
-		m = nil;
+		ns->path = ns->c->path;
+		incref(P9_REFPTR(ns->path));
+		ns->m = nil;
 		if(!nomount)
-			domount(&c, &m, &path);
+			domount(&ns->c, &ns->m, &ns->path);
 
 		/* our own copy to open or remove */
-		c = cunique(c);
+		ns->c = cunique(ns->c);
 
 		/* now it's our copy anyway, we can put the name back */
-		pathclose(c->path);
-		c->path = path;
+		pathclose(ns->c->path);
+		ns->c->path = ns->path;
+		ns->path = nil;
 
 		/* record whether c is on a mount point */
-		c->ismtpt = m!=nil;
+		ns->c->ismtpt = ns->m!=nil;
 
 		switch(amode){
 		case Aaccess:
 		case Aremove:
-			putmhead(m);
+			putmhead(ns->m);
+			ns->m = nil;
 			break;
 
 		case Aopen:
 		case Acreate:
-if(c->umh != nil){
+if(ns->c->umh != nil){
 	print("cunique umh Open\n");
-	putmhead(c->umh);
-	c->umh = nil;
+	putmhead(ns->c->umh);
+	ns->c->umh = nil;
 }
 			/* only save the mount head if it's a multiple element union */
-			if(m && m->mount && m->mount->next)
-				c->umh = m;
+			if(ns->m && ns->m->mount && ns->m->mount->next)
+				ns->c->umh = ns->m;
 			else
-				putmhead(m);
+				putmhead(ns->m);
+			ns->m = nil;
 
-			/* save registers else error() in open has wrong value of c saved */
-			saveregisters();
+			/* ns->c remains available to the error handler. */
 
 			if(omode == OEXEC)
-				c->flag &= ~CCACHE;
+				ns->c->flag &= ~CCACHE;
 
-			c = devtab[c->type]->open(c, omode&~OCEXEC);
+			ns->c = devtab[ns->c->type]->open(ns->c, omode&~OCEXEC);
 
 			if(omode & OCEXEC)
-				c->flag |= CCEXEC;
+				ns->c->flag |= CCEXEC;
 			if(omode & ORCLOSE)
-				c->flag |= CRCLOSE;
+				ns->c->flag |= CRCLOSE;
 			break;
 		}
 		break;
@@ -1525,7 +1551,7 @@ if(c->umh != nil){
 		 * Directories (e.g. for cd) are left before the mount point,
 		 * so one may mount on / or . and see the effect.
 		 */
-		if(!(c->qid.type & QTDIR))
+		if(!(ns->c->qid.type & QTDIR))
 			error(Enotdir);
 		break;
 
@@ -1543,9 +1569,9 @@ if(c->umh != nil){
 		 * If the last exists, try to open it OTRUNC.
 		 * If omode&OEXCL is set, just give up.
 		 */
-		e.nelems++;
-		e.nerror++;
-		if(walk(&c, e.elems+e.nelems-1, 1, nomount, nil) == 0){
+		e->nelems++;
+		e->nerror++;
+		if(walk(&ns->c, e->elems+e->nelems-1, 1, nomount, nil) == 0){
 			if(omode&OEXCL)
 				error(Eexist);
 			omode |= OTRUNC;
@@ -1592,14 +1618,14 @@ if(c->umh != nil){
 		 *
 		 * The channel staying behind is c, the one moving forward is cnew.
 		 */
-		m = nil;
-		cnew = nil;	/* is this assignment necessary? */
+		ns->m = nil;
+		ns->cnew = nil;
 		if(!waserror()){	/* try create */
-			if(!nomount && findmount(&cnew, &m, c->type, c->dev, c->qid))
-				cnew = createdir(cnew, m);
+			if(!nomount && findmount(&ns->cnew, &ns->m, ns->c->type, ns->c->dev, ns->c->qid))
+				ns->cnew = createdir(ns->cnew, ns->m);
 			else{
-				cnew = c;
-				incref(P9_REFPTR(cnew));
+				ns->cnew = ns->c;
+				incref(P9_REFPTR(ns->cnew));
 			}
 
 			/*
@@ -1608,36 +1634,41 @@ if(c->umh != nil){
 			 * our own copy, we can fix the name, which might be wrong
 			 * if findmount gave us a new Chan.
 			 */
-			cnew = cunique(cnew);
-			pathclose(cnew->path);
-			cnew->path = c->path;
-			incref(P9_REFPTR(cnew->path));
+			ns->cnew = cunique(ns->cnew);
+			pathclose(ns->cnew->path);
+			ns->cnew->path = ns->c->path;
+			incref(P9_REFPTR(ns->cnew->path));
 
-			devtab[cnew->type]->create(cnew, e.elems[e.nelems-1], omode&~(OEXCL|OCEXEC), perm);
+			devtab[ns->cnew->type]->create(ns->cnew, e->elems[e->nelems-1], omode&~(OEXCL|OCEXEC), perm);
 			poperror();
 			if(omode & OCEXEC)
-				cnew->flag |= CCEXEC;
+				ns->cnew->flag |= CCEXEC;
 			if(omode & ORCLOSE)
-				cnew->flag |= CRCLOSE;
-			if(m)
-				putmhead(m);
-			cclose(c);
-			c = cnew;
-			c->path = addelem(c->path, e.elems[e.nelems-1], nil);
+				ns->cnew->flag |= CRCLOSE;
+			if(ns->m)
+				putmhead(ns->m);
+			ns->m = nil;
+			cclose(ns->c);
+			ns->c = ns->cnew;
+			ns->cnew = nil;
+			ns->c->path = addelem(ns->c->path, e->elems[e->nelems-1], nil);
 			break;
 		}
 
-		/* create failed */
-		cclose(cnew);
-		if(m)
-			putmhead(m);
+		/* create failed: a reference may not have been acquired yet. */
+		if(ns->cnew != nil)
+			cclose(ns->cnew);
+		ns->cnew = nil;
+		if(ns->m)
+			putmhead(ns->m);
+		ns->m = nil;
 		if(omode & OEXCL)
 			nexterror();
 		/* save error */
 		createerr = up->errstr;
 		up->errstr = tmperrbuf;
 		/* note: we depend that walk does not error */
-		if(walk(&c, e.elems+e.nelems-1, 1, nomount, nil) < 0){
+		if(walk(&ns->c, e->elems+e->nelems-1, 1, nomount, nil) < 0){
 			up->errstr = createerr;
 			error(createerr);	/* report true error */
 		}
@@ -1650,18 +1681,26 @@ if(c->umh != nil){
 	}
 
 	/* place final element in genbuf for e.g. exec */
-	if(e.nelems > 0)
-		kstrcpy(up->genbuf, e.elems[e.nelems-1], sizeof up->genbuf);
+	if(e->nelems > 0)
+		kstrcpy(up->genbuf, e->elems[e->nelems-1], sizeof up->genbuf);
 	else
 		kstrcpy(up->genbuf, ".", sizeof up->genbuf);
-	free(e.name);
-	free(e.elems);
-	free(e.off);
+	free(e->name);
+	free(e->elems);
+	free(e->off);
 	poperror();	/* e c */
 	free(aname);
 	poperror();	/* aname */
 
-	return c;
+	return ns->c;
+}
+
+Chan*
+namec(char *aname, int amode, int omode, ulong perm)
+{
+	Namecstate state;
+
+	return namec0(aname, amode, omode, perm, &state);
 }
 
 /*

@@ -154,6 +154,7 @@ main(int argc, char *argv[])
 
 	kshname = argv[0];
 
+#ifndef P9_NATIVE_BOOT64
 	if (issetugid()) { /* could later drop privileges */
 		if (pledge("stdio rpath wpath cpath fattr flock getpw proc "
 		    "exec tty id", NULL) == -1) {
@@ -167,6 +168,7 @@ main(int argc, char *argv[])
 			exit(1);
 		}
 	}
+#endif
 
 	ainit(&aperm);		/* initialize permanent Area */
 

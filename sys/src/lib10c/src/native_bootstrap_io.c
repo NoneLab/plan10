@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <stdint.h>
+#include <stdarg.h>
 #include <string.h>
 #include <unistd.h>
 #include "native_syscall.h"
@@ -31,11 +32,11 @@ le64(const unsigned char *p)
 }
 
 static int
-native_stat(int fd, unsigned char *buf, size_t cap)
+native_stat(int op, unsigned long key, unsigned char *buf, size_t cap)
 {
     size_t pos;
     unsigned int i;
-    long n = __lib10c_sysresult(P9_CALL(FSTAT, fd, buf, cap, 0, 0));
+    long n = __lib10c_sysresult(P9_CALL(op, key, buf, cap, 0, 0));
     if (n < 0)
         return -1;
     if (n == 2 || n > (long)cap) {
@@ -76,8 +77,8 @@ native_console(const unsigned char *buf)
     return le16(buf + 2) == 'c' && le64(buf + 13) == 2;
 }
 
-__dso_hidden int
-HIDDEN(fstat)(int fd, struct stat *st)
+static int
+convert_stat(int op, unsigned long key, struct stat *st)
 {
     unsigned char buf[1024];
     uint32_t mode;
@@ -87,7 +88,7 @@ HIDDEN(fstat)(int fd, struct stat *st)
         errno = EFAULT;
         return -1;
     }
-    if (native_stat(fd, buf, sizeof(buf)) < 0)
+    if (native_stat(op, key, buf, sizeof(buf)) < 0)
         return -1;
     length = le64(buf + 33);
     if (length > INT64_MAX) {
@@ -111,7 +112,27 @@ HIDDEN(fstat)(int fd, struct stat *st)
      * Zero blksize intentionally disables stdio's regular-file seek shortcut. */
     return 0;
 }
+__dso_hidden int
+HIDDEN(fstat)(int fd, struct stat *st)
+{
+    return convert_stat(FSTAT, (unsigned long)fd, st);
+}
 DEF_STRONG(fstat);
+
+int
+stat(const char *path, struct stat *st)
+{
+    return convert_stat(STAT, (unsigned long)path, st);
+}
+DEF_STRONG(stat);
+
+int
+lstat(const char *path, struct stat *st)
+{
+    /* There is no native symbolic-link traversal in the current namespace. */
+    return stat(path, st);
+}
+DEF_STRONG(lstat);
 
 /* Bootstrap implementation: sequential writes, not an atomic writev syscall.
  * No allocation or TLS cancellation; partial writes preserve byte count. */
@@ -161,14 +182,32 @@ CANCEL(writev)(int fd, const struct iovec *iov, int count)
 DEF_CANCEL(writev);
 
 static int
-native_fcntl(int fd, int cmd)
+native_fcntl(int fd, int cmd, va_list ap)
 {
     unsigned char buf[1024];
+    if (cmd == F_DUPFD || cmd == F_DUPFD_CLOEXEC) {
+        int minimum = va_arg(ap, int);
+        return (int)__lib10c_sysresult(P9_CALL(P9DUPFD, fd,
+            minimum, 0, cmd == F_DUPFD_CLOEXEC, 0));
+    }
+    if (cmd == F_GETFD)
+        return (int)__lib10c_sysresult(P9_CALL(P9FDCTL, fd, 0, 0, 0, 0));
+    if (cmd == F_SETFD) {
+        int flags = va_arg(ap, int);
+        if (flags & ~FD_CLOEXEC) {
+            errno = ENOTSUP;
+            return -1;
+        }
+        return (int)__lib10c_sysresult(P9_CALL(P9FDCTL, fd, 1,
+            (flags & FD_CLOEXEC) != 0, 0, 0));
+    }
+    if (cmd == F_GETFL)
+        return (int)__lib10c_sysresult(P9_CALL(P9FDCTL, fd, 2, 0, 0, 0));
     if (cmd != F_ISATTY) {
         errno = ENOTSUP;
         return -1;
     }
-    if (native_stat(fd, buf, sizeof(buf)) < 0)
+    if (native_stat(FSTAT, (unsigned long)fd, buf, sizeof(buf)) < 0)
         return -1;
     if (!native_console(buf)) {
         errno = ENOTTY;
@@ -180,12 +219,24 @@ native_fcntl(int fd, int cmd)
 __dso_hidden int
 HIDDEN(fcntl)(int fd, int cmd, ...)
 {
-    return native_fcntl(fd, cmd);
+    va_list ap;
+    int ret;
+
+    va_start(ap, cmd);
+    ret = native_fcntl(fd, cmd, ap);
+    va_end(ap);
+    return ret;
 }
 
 __dso_hidden int
 CANCEL(fcntl)(int fd, int cmd, ...)
 {
-    return native_fcntl(fd, cmd);
+    va_list ap;
+    int ret;
+
+    va_start(ap, cmd);
+    ret = native_fcntl(fd, cmd, ap);
+    va_end(ap);
+    return ret;
 }
 DEF_CANCEL(fcntl);
