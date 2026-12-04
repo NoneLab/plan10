@@ -9,6 +9,7 @@ static void	imagereclaim(void);
 static void	imagechanreclaim(void);
 
 #include "io.h"
+#include "vmabi.h"
 
 /*
  * Attachable segment types
@@ -116,7 +117,14 @@ putseg(Segment *s)
 	}
 	unlock(P9_LOCKPTR(s));
 
-	qlock(&s->lk);
+	if(s->vmobject != nil){
+		vmobjectput(s);
+		free(s->vmprot);
+		free(s);
+		return;
+	}
+
+	qlock(segpagelock(s));
 	if(i)
 		putimage(i);
 
@@ -125,11 +133,12 @@ putseg(Segment *s)
 		if(*pp)
 			freepte(s, *pp);
 
-	qunlock(&s->lk);
+	qunlock(segpagelock(s));
 	if(s->map != s->ssegmap)
 		free(s->map);
 	if(s->profile != 0)
 		free(s->profile);
+	free(s->vmprot);
 	free(s);
 }
 
@@ -152,18 +161,21 @@ relocateseg(Segment *s, ulong offset)
 }
 
 Segment*
-dupseg(Segment **seg, int segno, int share)
+dupseg(Segment *s, int segno, int share)
 {
-	int i, size;
+	int i, j, size;
+	Page *pg;
 	Pte *pte;
-	Segment *n, *s;
+	Segment *n;
 
 	SET(n);
-	s = seg[segno];
 
-	qlock(&s->lk);
+	if(s->vmobject != nil)
+		return vmobjectfork(s, share);
+
+	qlock(segpagelock(s));
 	if(waserror()){
-		qunlock(&s->lk);
+		qunlock(segpagelock(s));
 		nexterror();
 	}
 	switch(s->type&SG_TYPE) {
@@ -185,7 +197,7 @@ dupseg(Segment **seg, int segno, int share)
 	case SG_DATA:		/* Copy on write plus demand load info */
 		if(segno == TSEG){
 			poperror();
-			qunlock(&s->lk);
+			qunlock(segpagelock(s));
 			return data2txt(s);
 		}
 
@@ -199,22 +211,46 @@ dupseg(Segment **seg, int segno, int share)
 		n->flen = s->flen;
 		break;
 	}
+	if(s->vmprot != nil){
+		n->vmowned = s->vmowned;
+		n->vmconceal = s->vmconceal;
+		n->vmprot = smalloc(s->size);
+		memmove(n->vmprot, s->vmprot, s->size);
+	}
 	size = s->mapsize;
-	for(i = 0; i < size; i++)
-		if(pte = s->map[i])
-			n->map[i] = ptecpy(pte);
+	if(size > n->mapsize)
+		size = n->mapsize;
+	for(i = 0; i < size; i++){
+		if((pte = s->map[i]) == nil)
+			continue;
+		pte = n->map[i] = ptecpy(pte);
+		if(n->vmprot == nil)
+			continue;
+		/* Private rfork: do not retain resident or swapped RNG state
+		 * for pages explicitly marked MAP_INHERIT_ZERO. */
+		for(j = 0; j < PTEPERTAB && (ulong)i*PTEPERTAB+j < n->size; j++){
+			if(!(n->vmprot[(ulong)i*PTEPERTAB+j] & P9VM_ZERO))
+				continue;
+			pg = pte->pages[j];
+			pte->pages[j] = nil;
+			if(onswap(pg))
+				putswap(pg);
+			else if(pg != nil)
+				putpage(pg);
+		}
+	}
 
 	n->flushme = s->flushme;
 	if(s->ref > 1)
 		procflushseg(s);
 	poperror();
-	qunlock(&s->lk);
+	qunlock(segpagelock(s));
 	return n;
 
 sameseg:
 	incref(P9_REFPTR(s));
 	poperror();
-	qunlock(&s->lk);
+	qunlock(segpagelock(s));
 	return s;
 }
 
@@ -438,7 +474,8 @@ long
 ibrk(ulong addr, int seg)
 {
 	Segment *s, *ns;
-	ulong newtop, newsize;
+	ulong newtop, newsize, j;
+	uchar *prot;
 	int i, mapsize;
 	Pte **map;
 
@@ -448,13 +485,15 @@ ibrk(ulong addr, int seg)
 
 	if(addr == 0)
 		return s->base;
+	if(s->vmowned || addr > USTKTOP)
+		error(Ebadarg);
 
-	qlock(&s->lk);
+	qlock(segpagelock(s));
 
 	/* We may start with the bss overlapping the data */
 	if(addr < s->base) {
 		if(seg != BSEG || up->seg[DSEG] == 0 || addr < up->seg[DSEG]->base) {
-			qunlock(&s->lk);
+			qunlock(segpagelock(s));
 			error(Enovmem);
 		}
 		addr = s->base;
@@ -462,6 +501,10 @@ ibrk(ulong addr, int seg)
 
 	newtop = PGROUND(addr);
 	newsize = (newtop-s->base)/BY2PG;
+	if(s->vmprot != nil && newsize != s->size && s->ref != 1){
+		qunlock(segpagelock(s));
+		error(Einuse);
+	}
 	if(newtop < s->top) {
 		/*
 		 * do not shrink a segment shared with other procs, as the
@@ -469,29 +512,38 @@ ibrk(ulong addr, int seg)
 		 * already by another proc and is past the validaddr stage.
 		 */
 		if(s->ref > 1){
-			qunlock(&s->lk);
+			qunlock(segpagelock(s));
 			error(Einuse);
 		}
+		if(s->vmprot != nil)
+			for(j = newsize; j < s->size; j++)
+				if(s->vmprot[j] & P9VM_IMMUTABLE){
+					qunlock(segpagelock(s));
+					error(Eperm);
+				}
+		if(s->vmprot != nil)
+			flushmmu();
 		mfreeseg(s, newtop, (s->top-newtop)/BY2PG);
 		s->top = newtop;
 		s->size = newsize;
-		qunlock(&s->lk);
+		qunlock(segpagelock(s));
 		flushmmu();
 		return 0;
 	}
 
-	for(i = 0; i < NSEG; i++) {
-		ns = up->seg[i];
+	for(i = 0; i < NSEG+vmmapcount(up); i++) {
+		ns = segat(up, i);
 		if(ns == 0 || ns == s)
 			continue;
-		if(newtop >= ns->base && newtop < ns->top) {
-			qunlock(&s->lk);
+		if((newtop >= ns->base && newtop < ns->top) ||
+		   (ns->base >= s->top && newtop > ns->base && ns->base < ns->top)) {
+			qunlock(segpagelock(s));
 			error(Esoverlap);
 		}
 	}
 
 	if(newsize > (SEGMAPSIZE*PTEPERTAB)) {
-		qunlock(&s->lk);
+		qunlock(segpagelock(s));
 		error(Enovmem);
 	}
 	mapsize = ROUND(newsize, PTEPERTAB)/PTEPERTAB;
@@ -504,9 +556,22 @@ ibrk(ulong addr, int seg)
 		s->mapsize = mapsize;
 	}
 
+	/* Preserve protected libc static pages while lib9c grows BSS. */
+	if(s->vmprot != nil && newsize > s->size){
+		prot = malloc(newsize);
+		if(prot == nil){
+			qunlock(segpagelock(s));
+			error(Enovmem);
+		}
+		memmove(prot, s->vmprot, s->size);
+		memset(prot+s->size, P9VM_PRESENT | P9VM_READ | P9VM_WRITE | P9VM_EXEC,
+			newsize-s->size);
+		free(s->vmprot);
+		s->vmprot = prot;
+	}
 	s->top = newtop;
 	s->size = newsize;
-	qunlock(&s->lk);
+	qunlock(segpagelock(s));
 	return 0;
 }
 
@@ -575,7 +640,7 @@ out:
 }
 
 Segment*
-isoverlap(Proc *p, ulong va, int len)
+isoverlap(Proc *p, ulong va, ulong len)
 {
 	int i;
 	Segment *ns;
@@ -586,11 +651,10 @@ isoverlap(Proc *p, ulong va, int len)
 		ns = p->seg[i];
 		if(ns == 0)
 			continue;
-		if((newtop > ns->base && newtop <= ns->top) ||
-		   (va >= ns->base && va < ns->top))
+		if(va < ns->top && newtop > ns->base && ns->base < ns->top)
 			return ns;
 	}
-	return nil;
+	return vmmapoverlap(p, va, newtop);
 }
 
 int
@@ -695,6 +759,8 @@ segattach(Proc *p, ulong attr, char *name, ulong va, ulong len)
 			error(Ebadarg);
 	}
 
+	if(va == 0 || va >= USTKTOP || len > USTKTOP-va)
+		error(Ebadarg);
 	if(isoverlap(p, va, len) != nil)
 		error(Esoverlap);
 
@@ -734,48 +800,32 @@ long
 syssegflush(ulong *arg)
 {
 	Segment *s;
-	ulong addr, l;
 	Pte *pte;
-	int chunk, ps, pe, len;
+	ulong addr, len, off, start, chunk;
 
 	addr = arg[0];
 	len = arg[1];
+	if(len > ~0UL-addr)
+		error(Ebadarg);
 
-	while(len > 0) {
+	while(len != 0){
 		s = seg(up, addr, 1);
-		if(s == 0)
+		if(s == nil)
 			error(Ebadarg);
-
 		s->flushme = 1;
-	more:
-		l = len;
-		if(addr+l > s->top)
-			l = s->top - addr;
-
-		ps = addr-s->base;
-		pte = s->map[ps/PTEMAPMEM];
-		ps &= PTEMAPMEM-1;
-		pe = PTEMAPMEM;
-		if(pe-ps > l){
-			pe = ps + l;
-			pe = (pe+BY2PG-1)&~(BY2PG-1);
-		}
-		if(pe == ps) {
-			qunlock(&s->lk);
-			error(Ebadarg);
-		}
-
-		if(pte)
-			pteflush(pte, ps/BY2PG, pe/BY2PG);
-
-		chunk = pe-ps;
-		len -= chunk;
+		off = segmapoff(s, addr);
+		start = off % PTEMAPMEM;
+		chunk = PTEMAPMEM-start;
+		if(chunk > s->top-addr)
+			chunk = s->top-addr;
+		if(chunk > len)
+			chunk = len;
+		pte = segpagemap(s)[off/PTEMAPMEM];
+		if(pte != nil)
+			pteflush(pte, start/BY2PG, PGROUND(start+chunk)/BY2PG);
+		qunlock(segpagelock(s));
 		addr += chunk;
-
-		if(len > 0 && addr < s->top)
-			goto more;
-
-		qunlock(&s->lk);
+		len -= chunk;
 	}
 	flushmmu();
 	return 0;

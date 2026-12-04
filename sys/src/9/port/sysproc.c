@@ -115,7 +115,8 @@ sysrfork(ulong *arg)
 	}
 	for(i = 0; i < NSEG; i++)
 		if(up->seg[i])
-			p->seg[i] = dupseg(up->seg, i, n);
+			p->seg[i] = dupseg(up->seg[i], i, n);
+	vmmapfork(p, up, n);
 	qunlock(&p->seglock);
 	poperror();
 
@@ -449,6 +450,9 @@ sysexec(ulong *arg)
 	 * Free old memory.
 	 * Special segments are maintained across exec
 	 */
+	/* Native mappings are close-on-exec, including split fragments. */
+	flushmmu();
+	vmmapclear(up);
 	for(i = SSEG; i <= BSEG; i++) {
 		putseg(up->seg[i]);
 		/* prevent a second free if we have an error */
@@ -779,11 +783,11 @@ syssegdetach(ulong *arg)
 	addr = arg[0];
 	for(i = 0; i < NSEG; i++)
 		if(s = up->seg[i]) {
-			qlock(&s->lk);
+			qlock(segpagelock(s));
 			if((addr >= s->base && addr < s->top) ||
 			   (s->top == s->base && addr == s->base))
 				goto found;
-			qunlock(&s->lk);
+			qunlock(segpagelock(s));
 		}
 
 	error(Ebadarg);
@@ -792,12 +796,12 @@ found:
 	/*
 	 * Check we are not detaching the initial stack segment.
 	 */
-	if(s == up->seg[SSEG]){
-		qunlock(&s->lk);
+	if(s == up->seg[SSEG] || s->vmprot != nil){
+		qunlock(segpagelock(s));
 		error(Ebadarg);
 	}
 	up->seg[i] = 0;
-	qunlock(&s->lk);
+	qunlock(segpagelock(s));
 	putseg(s);
 	qunlock(&up->seglock);
 	poperror();
@@ -817,16 +821,20 @@ syssegfree(ulong *arg)
 	s = seg(up, from, 1);
 	if(s == nil)
 		error(Ebadarg);
+	if(s->vmprot != nil){
+		qunlock(segpagelock(s));
+		error(Ebadarg);
+	}
 	to = (from + arg[1]) & ~(BY2PG-1);
 	from = PGROUND(from);
 
 	if(to > s->top) {
-		qunlock(&s->lk);
+		qunlock(segpagelock(s));
 		error(Ebadarg);
 	}
 
 	mfreeseg(s, from, (to - from) / BY2PG);
-	qunlock(&s->lk);
+	qunlock(segpagelock(s));
 	flushmmu();
 
 	return 0;

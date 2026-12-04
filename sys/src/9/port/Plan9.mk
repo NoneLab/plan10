@@ -11,7 +11,7 @@ PORT_KERNEL_SOURCES := \
     fault.c latin1.c page.c parse.c \
     pgrp.c portclock.c print.c proc.c \
     qio.c qlock.c rdb.c rebootcmd.c \
-    segment.c swap.c sysfile.c sysproc.c \
+    segment.c swap.c sysfile.c sysproc.c vm.c vmmap.c vmobject.c vmpager.c \
     taslock.c tod.c watermarks.c xalloc.c \
     devcons.c devenv.c devmnt.c devpipe.c \
     devsrv.c devdup.c devroot.c devwd.c \

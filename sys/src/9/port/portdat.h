@@ -479,7 +479,7 @@ enum
 #define pagedout(s)	(((ulong)s)==0 || onswap(s))
 #define swapaddr(s)	(((ulong)s)&~PG_ONSWAP)
 
-#define SEGMAXSIZE	(SEGMAPSIZE*PTEMAPMEM)
+#define SEGMAXSIZE	((ulong)SEGMAPSIZE*PTEMAPMEM)
 
 struct Physseg
 {
@@ -498,6 +498,38 @@ struct Sema
 	int	waiting;
 	Sema	*next;
 	Sema	*prev;
+};
+
+typedef struct Vmobject Vmobject;
+typedef struct Vmpager Vmpager;
+typedef struct Vmmap Vmmap;
+struct Vmmap
+{
+	Segment **entry;	/* sorted, non-overlapping native mappings */
+	int n;
+	int cap;
+};
+
+/* In-kernel page supply.  See vmobject.md for the lock/retry contract. */
+struct Vmpager
+{
+	char	*name;
+	int	(*pagein)(Segment**, ulong, Page**);
+};
+
+/* Backing indexed by object page number, not virtual address. */
+struct Vmobject
+{
+	QLock	lk;
+	const Vmpager *pager;
+	ulong	npages;
+	ulong	mapsize;
+	Pte	**map;
+	Pte	*smallmap[SSEGMAPSIZE];
+	Segment	*views;
+	ulong	nview;
+	ulong	mark;		/* debug page reference accounting */
+	int	shared;
 };
 
 struct Segment
@@ -521,6 +553,12 @@ struct Segment
 	Lock	semalock;
 	Sema	sema;
 	ulong	mark;		/* portcountrefs */
+	Vmobject *vmobject;	/* native backing; nil for legacy segments */
+	ulong	vmoffset;	/* first page in object */
+	Segment	*vmnext;	/* object view list, under object lk */
+	uchar	vmconceal;	/* deny /proc memory access */
+	uchar	vmowned;	/* native mmap reservation (rather than legacy data) */
+	uchar	*vmprot;	/* optional per-page P9VM protection, under backing lock */
 };
 
 enum
@@ -658,7 +696,8 @@ enum
  */
 enum
 {
-	SSEG, TSEG, DSEG, BSEG, ESEG, LSEG, SEG1, SEG2, SEG3, SEG4, NSEG
+	SSEG, TSEG, DSEG, BSEG, ESEG, LSEG, SEG1, SEG2, SEG3, SEG4,
+	NSEG
 };
 
 enum
@@ -726,7 +765,8 @@ struct Proc
 	int	state;
 	char	*psstate;	/* What /proc/#/status reports */
 	Segment	*seg[NSEG];
-	QLock	seglock;	/* locked whenever seg[] changes */
+	Vmmap	vmmap;		/* native anonymous address map */
+	QLock	seglock;	/* protects seg[] and vmmap mutations */
 	ulong	pid;
 	ulong	noteid;		/* Equivalent of note group */
 	Proc	*pidhash;	/* next proc in pid hash */

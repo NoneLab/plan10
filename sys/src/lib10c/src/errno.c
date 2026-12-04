@@ -9,6 +9,7 @@ int* __errno(void)
 {
     return &_errno;
 }
+DEF_STRONG(__errno);
 
 void
 exits(char *s)

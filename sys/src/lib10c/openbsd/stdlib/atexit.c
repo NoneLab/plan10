@@ -140,6 +140,7 @@ _thread_finalize(void)
  * Call all handlers registered with __cxa_atexit() for the shared
  * object owning 'dso'.
  * Note: if 'dso' is NULL, then all remaining handlers are called.
+ *		 and Plan 9 doesn't support tib now
  */
 void
 __cxa_finalize(void *dso)
@@ -149,8 +150,10 @@ __cxa_finalize(void *dso)
 	int n, pgsize = getpagesize();
 	static int call_depth;
 
+#ifndef P9_LIB10C_BOOTSTRAP
 	if (dso == NULL)
 		_thread_finalize();
+#endif
 
 	_ATEXIT_LOCK();
 	call_depth++;

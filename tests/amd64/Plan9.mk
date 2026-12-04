@@ -81,3 +81,99 @@ user-abi-check: $(USER_SYSCALL_OBJ) $(BUILD_DIR)/obj/pc64/useriret.o $(BUILD_DIR
 		"$(USER_SYSCALL_OBJ)" \
 		"$(BUILD_DIR)/obj/pc64/useriret.o" \
 		"$(BUILD_DIR)/obj/pc64/syscall64.o"
+
+# Native VM regression executable. Build here, run inside the guest.
+.PHONY: vm-native-build
+vm-native-build: $(BUILD_DIR)/tests/vm-native.6.out
+
+$(BUILD_DIR)/tests/vm-native.o: tests/amd64/vm_native.c sys/src/libc/9syscall/sys.h sys/src/libc/9syscall/vm.h sys/src/libc/amd64/syscall.h
+	@mkdir -p "$(dir $@)"
+	$(CLANG) $(BOOT64_USER_COMMON_FLAGS) -std=gnu11 -c "$<" -o "$@"
+
+$(BUILD_DIR)/tests/vm-native.elf: $(BUILD_DIR)/tests/vm-native.o sys/src/libc/amd64/crt0.S sys/src/libc/amd64/syscall.S sys/src/9/pc64/boot6.ld
+	$(CLANG) --target=$(TARGET_TRIPLE) -c sys/src/libc/amd64/crt0.S -o $(BUILD_DIR)/tests/vm-native-crt0.o
+	$(CLANG) --target=$(TARGET_TRIPLE) -c sys/src/libc/amd64/syscall.S -o $(BUILD_DIR)/tests/vm-native-syscall.o
+	$(LLD) -m elf_x86_64 -nostdlib -z max-page-size=0x1000 --build-id=none -T sys/src/9/pc64/boot6.ld $(BUILD_DIR)/tests/vm-native-crt0.o $< $(BUILD_DIR)/tests/vm-native-syscall.o -o "$@"
+
+$(BUILD_DIR)/tests/vm-native.6.out: $(BUILD_DIR)/tests/vm-native.elf tools/pc64/elf26out.py
+	$(PYTHON) tools/pc64/elf26out.py "$<" "$@"
+
+# OpenBSD allocator integration test (native guest, not host libc).
+include $(CLEAR_VARS)
+LOCAL_MODULE := vm-malloc
+LOCAL_TARGET := userspace
+LOCAL_SRC_FILES := vm_malloc.c
+LOCAL_OBJ_DIR := $(BUILD_DIR)/obj/vm-malloc
+LOCAL_CFLAGS := $(BOOT64_USER_CFLAGS) -nostdlibinc
+LOCAL_CRT := crt0-lib10c-amd64
+LOCAL_SYSTEM_STATIC_LIBRARIES := lib10c
+ifeq ($(VM_MALLOC_TEST),1)
+LOCAL_INSTALL_IMAGE := kfs
+LOCAL_INSTALL_PATH := /bin
+endif
+include $(BUILD_USER_EXECUTABLE)
+
+.PHONY: vm-malloc-build
+vm-malloc-build: $(LOCAL_BUILT_MODULE)
+
+# Dynamic VM map guest regression.
+include $(CLEAR_VARS)
+LOCAL_MODULE := vm-map
+LOCAL_TARGET := userspace
+LOCAL_SRC_FILES := vm_map.c
+LOCAL_OBJ_DIR := $(BUILD_DIR)/obj/vm-map
+LOCAL_CFLAGS := $(BOOT64_USER_COMMON_FLAGS) -std=gnu11
+LOCAL_CRT := crt0-amd64
+LOCAL_OBJECT_LIBRARIES := amd64-syscall
+LOCAL_SYSTEM_STATIC_LIBRARIES :=
+ifeq ($(VM_MAP_TEST),1)
+LOCAL_INSTALL_IMAGE := kfs
+LOCAL_INSTALL_PATH := /bin
+endif
+include $(BUILD_USER_EXECUTABLE)
+
+.PHONY: vm-map-build
+vm-map-build: $(LOCAL_BUILT_MODULE)
+
+# Host-only exercise of the ordered map's genuine kernel implementation.
+$(BUILD_DIR)/tests/vmmap-host: tests/amd64/vmmap_host.c sys/src/9/port/vmmap.c sys/src/9/port/portdat.h sys/src/9/port/portfns.h
+	@mkdir -p "$(dir $@)"
+	$(CLANG) $(HOST_TEST_FLAGS) -Isys/src/9/pc64 tests/amd64/vmmap_host.c sys/src/9/port/vmmap.c -o "$@"
+
+.PHONY: vmmap-check
+vmmap-check: $(BUILD_DIR)/tests/vmmap-host
+	$(BUILD_DIR)/tests/vmmap-host
+	@echo "Dynamic VM map host test: PASS"
+
+check: vmmap-check
+
+# VM backing object guest regression.
+include $(CLEAR_VARS)
+LOCAL_MODULE := vm-object
+LOCAL_TARGET := userspace
+LOCAL_SRC_FILES := vm_object.c
+LOCAL_OBJ_DIR := $(BUILD_DIR)/obj/vm-object
+LOCAL_CFLAGS := $(BOOT64_USER_COMMON_FLAGS) -std=gnu11
+LOCAL_CRT := crt0-amd64
+LOCAL_OBJECT_LIBRARIES := amd64-syscall
+LOCAL_SYSTEM_STATIC_LIBRARIES :=
+ifeq ($(VM_OBJECT_TEST),1)
+LOCAL_INSTALL_IMAGE := kfs
+LOCAL_INSTALL_PATH := /bin
+endif
+include $(BUILD_USER_EXECUTABLE)
+
+.PHONY: vm-object-build
+vm-object-build: $(LOCAL_BUILT_MODULE)
+
+# Test real object lifetime code with mock pages and kernel allocation.
+$(BUILD_DIR)/tests/vmobject-host: tests/amd64/vmobject_host.c sys/src/9/port/vmobject.c sys/src/9/port/vmpager.c sys/src/9/port/portdat.h sys/src/9/port/portfns.h
+	@mkdir -p "$(dir $@)"
+	$(CLANG) $(HOST_TEST_FLAGS) -Isys/src/9/pc64 -Dmalloc=testmalloc -Dfree=testfree tests/amd64/vmobject_host.c sys/src/9/port/vmobject.c sys/src/9/port/vmpager.c -o "$@"
+
+.PHONY: vmobject-check
+vmobject-check: $(BUILD_DIR)/tests/vmobject-host
+	$(BUILD_DIR)/tests/vmobject-host
+	@echo "VM object host test: PASS"
+
+check: vmobject-check

@@ -105,6 +105,7 @@ p9_amd64_trap(Ureg *ur)
     {
         ulong addr;
         int saved, read;
+        Segment *s;
 
         addr = getcr2();
         read = (ur->error & 2) == 0;
@@ -121,7 +122,10 @@ p9_amd64_trap(Ureg *ur)
         if (up != nil && addr < USTKTOP)
         {
             saved = splhi();
-            if (fault(addr, read) == 0)
+            s = seg(up, addr, 0);
+            /* Do not resolve a denied instruction fetch as a data read. */
+            if (!((ur->error & 16) && !vmexecok(s, addr))
+                && fault(addr, read) == 0)
             {
                 splx(saved);
                 p9_amd64_usernote(ur);

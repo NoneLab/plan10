@@ -208,6 +208,8 @@ $(BUILD_DIR)/obj/pc64/syscall64.o: \
 
 include sys/src/lib10c/Plan9.mk
 include sys/src/lib9c/Plan9.mk
+include sys/src/libcxx/Plan9.mk
+include sys/src/libf/Plan9.mk
 
 # Source-local modules share this single dependency graph.
 # Include order matters: the machine ABI is set before user libraries.
@@ -244,6 +246,7 @@ include sys/src/cmd/disk/kfs/Plan9.mk
 include sys/src/cmd/Plan9.mk
 include sys/src/cmd/rc/Plan9.mk
 include sys/src/cmd/newhello/Plan9.mk
+include sys/src/cmd/ksh/Plan9.mk
 include rc/lib/Plan9.mk
 include tools/kfs/Plan9.mk
 
@@ -306,7 +309,7 @@ kernel: $(KERNEL_ELF) $(KERNEL_MB)
 # This port is currently uniprocessor and uses ISA COM1 for early output.
 QEMU           ?= qemu-system-x86_64
 QEMU_MACHINE   ?= pc
-QEMU_CPU       ?= qemu64
+QEMU_CPU       ?= max
 QEMU_MEMORY_MB ?= 1024
 QEMU_SMP       ?= 1
 QEMU_GDB_PORT  ?= 1234

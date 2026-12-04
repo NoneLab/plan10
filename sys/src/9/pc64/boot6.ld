@@ -11,11 +11,17 @@ PHDRS {
 SECTIONS {
     . = 0x1028;
     
-    .text 0x1028 : SUBALIGN(1) {
-        KEEP(*(.text._start))
-        *(.text .text.*)
-        *(.rodata .rodata.*)
+    .text.start 0x1028 : {
+         KEEP(*(.text._start))
     } : text
+
+    .text : {
+         *(.text .text.*)
+    } : text
+
+    .rodata : {
+         *(.rodata .rodata.*)
+     } : text
 
     .init ALIGN(16) : {
         KEEP(*(.preinit))

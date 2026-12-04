@@ -55,6 +55,13 @@ Syscall syspwrite;
 Syscall systsemacquire;
 Syscall sysnsec;
 Syscall	sysdeath;
+#ifdef PTE_NOEXEC
+Syscall sysp9vmmap;
+Syscall sysp9vmprotect;
+Syscall sysp9vmunmap;
+Syscall sysp9vmimmutable;
+Syscall sysp9vminherit;
+#endif
 
 Syscall *systab[]={
 	[SYSR1]		sysr1,
@@ -109,6 +116,13 @@ Syscall *systab[]={
 	[PWRITE]	syspwrite,
 	[TSEMACQUIRE]	systsemacquire,
 	[NSEC]		sysnsec,
+#ifdef PTE_NOEXEC
+	[P9VMMAP]	 sysp9vmmap,
+	[P9VMPROTECT]	 sysp9vmprotect,
+	[P9VMUNMAP]	 sysp9vmunmap,
+	[P9VMIMMUTABLE]	 sysp9vmimmutable,
+	[P9VMINHERIT]	 sysp9vminherit,
+#endif
 };
 
 char *sysctab[]={
@@ -164,6 +178,13 @@ char *sysctab[]={
 	[PWRITE]	"Pwrite",
 	[TSEMACQUIRE]	"Tsemacquire",
 	[NSEC]		"Nsec",
+#ifdef PTE_NOEXEC
+	[P9VMMAP]	 "Vmmap",
+	[P9VMPROTECT]	 "Vmprotect",
+	[P9VMUNMAP]	 "Vmunmap",
+	[P9VMIMMUTABLE]	 "Vmimmutable",
+	[P9VMINHERIT]	 "Vminherit",
+#endif
 };
 
 int nsyscall = (sizeof systab/sizeof systab[0]);

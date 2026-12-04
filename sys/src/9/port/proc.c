@@ -667,6 +667,7 @@ newproc(void)
 	p->nargs = 0;
 	p->setargs = 0;
 	memset(p->seg, 0, sizeof p->seg);
+	memset(&p->vmmap, 0, sizeof p->vmmap);
 	p->pid = incref(&pidalloc);
 	pidhash(p);
 	p->noteid = incref(&noteidalloc);
@@ -1174,6 +1175,8 @@ pexit(char *exitstr, int freemem)
 		addbroken(up);
 
 	qlock(&up->seglock);
+	flushmmu();
+	vmmapclear(up);
 	es = &up->seg[NSEG];
 	for(s = up->seg; s < es; s++) {
 		if(*s) {
@@ -1313,7 +1316,7 @@ procdump(void)
 void
 procflushseg(Segment *s)
 {
-	int i, ns, nm, nwait;
+	int i, nm, nwait;
 	Proc *p;
 
 	/*
@@ -1325,17 +1328,15 @@ procflushseg(Segment *s)
 		p = &procalloc.arena[i];
 		if(p->state == Dead)
 			continue;
-		for(ns = 0; ns < NSEG; ns++)
-			if(p->seg[ns] == s){
-				p->newtlb = 1;
-				for(nm = 0; nm < conf.nmach; nm++){
-					if(MACHP(nm)->proc == p){
-						MACHP(nm)->flushmmu = 1;
-						nwait++;
-					}
+		if(vmmaphas(p, s)){
+			p->newtlb = 1;
+			for(nm = 0; nm < conf.nmach; nm++){
+				if(MACHP(nm)->proc == p){
+					MACHP(nm)->flushmmu = 1;
+					nwait++;
 				}
-				break;
 			}
+		}
 	}
 
 	if(nwait == 0)
@@ -1503,8 +1504,8 @@ killbig(char *why)
 		if(p->state == Dead || p->kp)
 			continue;
 		l = 0;
-		for(i=1; i<NSEG; i++) {
-			s = p->seg[i];
+		for(i=1; i<NSEG+vmmapcount(p); i++) {
+			s = segat(p, i);
 			if(s != 0)
 				l += s->top - s->base;
 		}
@@ -1514,6 +1515,8 @@ killbig(char *why)
 		}
 	}
 
+	if(kp == nil)
+		return;
 	print("%lud: %s killed: %s\n", kp->pid, kp->text, why);
 	for(p = procalloc.arena; p < ep; p++) {
 		if(p->state == Dead || p->kp)
@@ -1522,13 +1525,18 @@ killbig(char *why)
 			p->procctl = Proc_exitbig;
 	}
 	kp->procctl = Proc_exitbig;
-	for(i = 0; i < NSEG; i++) {
-		s = kp->seg[i];
-		if(s != 0 && canqlock(&s->lk)) {
+	/* Never traverse a changing dynamic map while reclaiming. */
+	if(!canqlock(&kp->seglock))
+		return;
+	for(i = 0; i < NSEG+vmmapcount(kp); i++) {
+		s = segat(kp, i);
+		/* Native objects may have aliases; reclaim them on exit. */
+		if(s != 0 && s->vmobject == nil && canqlock(segpagelock(s))) {
 			mfreeseg(s, s->base, (s->top - s->base)/BY2PG);
-			qunlock(&s->lk);
+			qunlock(segpagelock(s));
 		}
 	}
+	qunlock(&kp->seglock);
 }
 
 /*

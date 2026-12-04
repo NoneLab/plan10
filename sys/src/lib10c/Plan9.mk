@@ -429,7 +429,8 @@ LOCAL_C_INCLUDES := \
 					$(LOCAL_PATH)/include/sys	\
 
 LOCAL_EXPORT_C_INCLUDE_DIRS := 	$(LOCAL_PATH)/amd64 		\
-								$(LOCAL_PATH)/include		
+								$(LOCAL_PATH)/include		\
+								$(LOCAL_PATH)/include/sys
 
 # Compile the existing Plan 9 syscall entry into this archive. Do not link
 # libc-plan9: its public interfaces can conflict with the OpenBSD ABI.

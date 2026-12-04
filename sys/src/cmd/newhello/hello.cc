@@ -1,4 +1,7 @@
+#include "9c/ipc.h"
+#include "f.h"
 #include <stdio.h>
+#include <unistd.h>
 
 class TestCPP
 {
@@ -10,16 +13,37 @@ public:
 
     ~TestCPP()
     {
-        printf("Byt C++\r\n");
+        printf("Bye C++\r\n");
     }
 };
 
 TestCPP t;
 
+class TestFileServer : public FileServer
+{
+protected:
+    void Run() override
+    {
+
+    }
+};
+
 extern "C"
 int main(void)
 {
-    printf("Hello World\n");
+    auto fs = FileServer::Init<TestFileServer>();
+    if (!fs)
+    {
+        printf("Failed to get Fileserver Object");
+        return 1;
+    }
+
+    auto ret = FileServer::Register(fs);
+    if (ret)
+    {
+        printf("Failed to Regsiter Fileserver : %ld\r\n", ret);
+        return ret;
+    }
 
     return 0;
 }

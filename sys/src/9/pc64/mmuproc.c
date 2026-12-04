@@ -107,9 +107,25 @@ walkuser(Proc *p, ulong va)
     return &table[levels[3]];
 }
 
+int p9vmnx;
+
 void
 mmuinit(void)
 {
+    ulong r[4];
+    uint lo, hi;
+
+    /* Do not install NX entries unless the CPU advertises NX. */
+    cpuid(0x80000000, r);
+    if(r[0] >= 0x80000001ULL){
+        cpuid(0x80000001, r);
+        if(r[3] & (1UL << 20)){
+            __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(0xc0000080U));
+            lo |= 1U << 11;  /* EFER.NXE */
+            __asm__ volatile("wrmsr" : : "a"(lo), "d"(hi), "c"(0xc0000080U) : "memory");
+            p9vmnx = 1;
+        }
+    }
     /* The bootstrap PML4 is the initial kernel address space. */
     if(m->pdb == nil)
         panic("pc64: bootstrap PML4 missing");
@@ -163,7 +179,7 @@ putmmu(ulong va, ulong pa, Page *pg)
     /* Page allocation may sleep, so it cannot happen under splhi(). */
     pte = walkuser(up, va);
     s = splhi();
-    *pte = (pa & (PAGEADDR | PTEWRITE | PTEUNCACHED | PTEWT))
+    *pte = (pa & (PAGEADDR | PTEWRITE | PTEUNCACHED | PTEWT | PTE_NOEXEC))
          | PTEVALID | PTEUSER;
     if(getcr3() != up->mmupdb->pa)
         putcr3(up->mmupdb->pa);

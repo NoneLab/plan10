@@ -16,18 +16,7 @@ _start:
     movq    %r12, %rdi
     movq    %r13, %rsi
     call    __lib10c_init
-
-    /* Invoke main(argc, argv). */
-    movq    %r12, %rdi
-    movq    %r13, %rsi
-    call    main
-
-    call    __lib10c_fini
-
-    /* Temporary bootstrap termination. */
-    movl    %eax, %edi
-    call    _exit
-
+    
     ud2
 
     .size _start, . - _start

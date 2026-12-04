@@ -36,6 +36,8 @@ __lib10c_sysresult(long result)
         { "interrupted", EINTR },
         { "no free file descriptors", EMFILE },
         { "virtual memory allocation failed", ENOMEM },
+        { "segments overlap", EEXIST },
+        { "vm requires uniprocessor NX support", ENOTSUP },
         { "kernel allocate failed", ENOMEM },
         { "i/o on hungup channel", EPIPE },
         { "connection timed out", ETIMEDOUT },

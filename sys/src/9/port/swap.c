@@ -147,13 +147,13 @@ loop:
 			if(!canqlock(&p->seglock))
 				continue;		/* process changing its segments */
 
-			for(i = 0; i < NSEG; i++) {
+			for(i = 0; i < NSEG+vmmapcount(p); i++) {
 				if(!needpages(junk)){
 					qunlock(&p->seglock);
 					goto loop;
 				}
 
-				if(s = p->seg[i]) {
+				if(s = segat(p, i)) {
 					switch(s->type&SG_TYPE) {
 					default:
 						break;
@@ -192,38 +192,58 @@ static void
 pageout(Proc *p, Segment *s)
 {
 	int type, i, size;
-	ulong age;
+	ulong age, start, end, lo, hi;
+	Pte **map;
 	Pte *l;
-	Page **pg, *entry;
+	Page **pg, **first, **last, *entry;
 
-	if(!canqlock(&s->lk))	/* We cannot afford to wait, we will surely deadlock */
+	if(!canqlock(segpagelock(s)))	/* The pageout path must not wait. */
 		return;
+	if(s->vmobject != nil && !vmobjectcanpageout(s->vmobject)){
+		qunlock(segpagelock(s));
+		return;
+	}
 
 	if(s->steal) {		/* Protected by /dev/proc */
-		qunlock(&s->lk);
+		qunlock(segpagelock(s));
 		return;
 	}
 
 	if(!canflush(p, s)) {	/* Able to invalidate all tlbs with references */
-		qunlock(&s->lk);
+		qunlock(segpagelock(s));
 		putseg(s);
 		return;
 	}
 
 	if(waserror()) {
-		qunlock(&s->lk);
+		qunlock(segpagelock(s));
 		putseg(s);
 		return;
 	}
 
 	/* Pass through the pte tables looking for memory pages to swap out */
 	type = s->type&SG_TYPE;
-	size = s->mapsize;
-	for(i = 0; i < size; i++) {
-		l = s->map[i];
+	map = segpagemap(s);
+	start = s->vmoffset;
+	end = start+s->size;
+	size = (end+PTEPERTAB-1)/PTEPERTAB;
+	for(i = start/PTEPERTAB; i < size; i++) {
+		l = map[i];
 		if(l == 0)
 			continue;
-		for(pg = l->first; pg < l->last; pg++) {
+		lo = i*PTEPERTAB;
+		hi = lo+PTEPERTAB;
+		if(lo < start)
+			lo = start;
+		if(hi > end)
+			hi = end;
+		first = l->pages+lo%PTEPERTAB;
+		last = l->pages+hi-i*PTEPERTAB;
+		if(first < l->first)
+			first = l->first;
+		if(last > l->last+1)
+			last = l->last+1;
+		for(pg = first; pg < last; pg++) {
 			entry = *pg;
 			if(pagedout(entry))
 				continue;
@@ -250,14 +270,13 @@ pageout(Proc *p, Segment *s)
 	}
 out:
 	poperror();
-	qunlock(&s->lk);
+	qunlock(segpagelock(s));
 	putseg(s);
 }
 
 static int
 canflush(Proc *p, Segment *s)
 {
-	int i;
 	Proc *ep;
 
 	lock(P9_LOCKPTR(s));
@@ -275,12 +294,8 @@ canflush(Proc *p, Segment *s)
 	p = proctab(0);
 	ep = &p[conf.nproc];
 	while(p < ep) {
-		if(p->state != Dead) {
-			for(i = 0; i < NSEG; i++)
-				if(p->seg[i] == s)
-					if(!canpage(p))
-						return 0;
-		}
+		if(p->state != Dead && vmmaphas(p, s) && !canpage(p))
+			return 0;
 		p++;
 	}
 	return 1;

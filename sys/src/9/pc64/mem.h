@@ -58,6 +58,7 @@
 #define PTEUNCACHED (1ULL << 4)
 #define PTESIZE     (1ULL << 7)
 #define PTEGLOBAL   (1ULL << 8)
+#define PTE_NOEXEC  (1ULL << 63)
 #define PTERONLY    0ULL
 #define PTEKERNEL   0ULL
 

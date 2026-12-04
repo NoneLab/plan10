@@ -4,6 +4,34 @@
 #include	"dat.h"
 #include	"fns.h"
 #include	"../port/error.h"
+#include	"vmabi.h"
+
+/* Caller holds segpagelock(s), or is validating its own unshared address space. */
+int
+vmaccess(Segment *s, ulong addr, ulong len, int write)
+{
+	ulong i, last;
+	uchar need;
+
+	if(s->vmprot == nil)
+		return !write || !(s->type & SG_RONLY);
+	if(addr < s->base || addr >= s->top || len > s->top-addr)
+		return 0;
+	need = write ? P9VM_WRITE : P9VM_READ;
+	i = (addr-s->base)/BY2PG;
+	last = (addr-s->base+(len ? len-1 : 0))/BY2PG;
+	for(; i <= last; i++)
+		if(!(s->vmprot[i] & need))
+			return 0;
+	return 1;
+}
+
+int
+vmexecok(Segment *s, ulong addr)
+{
+	return s == nil || s->vmprot == nil ||
+		(s->vmprot[(addr-s->base)/BY2PG] & P9VM_EXEC);
+}
 
 int
 fault(ulong addr, int read)
@@ -22,19 +50,19 @@ fault(ulong addr, int read)
 
 	m->pfault++;
 	for(;;) {
-		s = seg(up, addr, 1);		/* leaves s->lk qlocked if seg != nil */
+		s = seg(up, addr, 1);		/* returns with backing locked */
 		if(s == 0) {
 			up->psstate = sps;
 			return -1;
 		}
 
-		if(!read && (s->type&SG_RONLY)) {
-			qunlock(&s->lk);
+		if(!vmaccess(s, addr, 1, !read)) {
+			qunlock(segpagelock(s));
 			up->psstate = sps;
 			return -1;
 		}
 
-		if(fixfault(s, addr, read, 1) == 0)	/* qunlocks s->lk */
+		if(fixfault(s, addr, read, 1) == 0)	/* releases backing lock */
 			break;
 	}
 
@@ -66,25 +94,14 @@ fixfault(Segment *s, ulong addr, int read, int doputmmu)
 {
 	int type;
 	int ref;
-	Pte **p, *etp;
 	ulong mmuphys=0, soff;
 	Page **pg, *lkp, *new;
 	Page *(*fn)(Segment*, ulong);
 
 	addr &= ~(BY2PG-1);
 	soff = addr-s->base;
-	p = &s->map[soff/PTEMAPMEM];
-	if(*p == 0)
-		*p = ptealloc();
-
-	etp = *p;
-	pg = &etp->pages[(soff&(PTEMAPMEM-1))/BY2PG];
+	pg = segpageslot(s, addr, 1);
 	type = s->type&SG_TYPE;
-
-	if(pg < etp->first)
-		etp->first = pg;
-	if(pg > etp->last)
-		etp->last = pg;
 
 	switch(type) {
 	default:
@@ -102,7 +119,10 @@ fixfault(Segment *s, ulong addr, int read, int doputmmu)
 	case SG_BSS:
 	case SG_SHARED:			/* Zero fill on demand */
 	case SG_STACK:
-		if(*pg == 0) {
+		if(s->vmobject != nil){
+			if(vmobjectpagein(&s, addr, pg) < 0)
+				return -1;
+		}else if(*pg == 0) {
 			new = newpage(1, &s, addr);
 			if(s == 0)
 				return -1;
@@ -171,7 +191,15 @@ fixfault(Segment *s, ulong addr, int read, int doputmmu)
 		(*pg)->modref = PG_MOD|PG_REF;
 		break;
 	}
-	qunlock(&s->lk);
+	if(s->vmprot != nil){
+		if(!(s->vmprot[soff/BY2PG] & P9VM_WRITE))
+			mmuphys &= ~PTEWRITE;
+#ifdef PTE_NOEXEC
+		if(!(s->vmprot[soff/BY2PG] & P9VM_EXEC))
+			mmuphys |= PTE_NOEXEC;
+#endif
+	}
+	qunlock(segpagelock(s));
 
 	if(doputmmu)
 		putmmu(addr, mmuphys, *pg);
@@ -217,7 +245,7 @@ retry:
 		c = swapimage.c;
 		ask = BY2PG;
 	}
-	qunlock(&s->lk);
+	qunlock(segpagelock(s));
 
 	new = newpage(0, 0, addr);
 	k = kmap(new);
@@ -239,7 +267,7 @@ retry:
 
 	poperror();
 	kunmap(k);
-	qlock(&s->lk);
+	qlock(segpagelock(s));
 	if(loadrec == 0) {	/* This is demand load */
 		/*
 		 *  race, another proc may have gotten here first while
@@ -289,11 +317,17 @@ int
 okaddr(ulong addr, ulong len, int write)
 {
 	Segment *s;
+	ulong chunk;
 
-	if((long)len >= 0) {
+	if((long)len >= 0 && addr <= ~0UL-len) {
 		for(;;) {
 			s = seg(up, addr, 0);
-			if(s == 0 || (write && (s->type&SG_RONLY)))
+			if(s == 0)
+				break;
+			chunk = s->top-addr;
+			if(chunk > len)
+				chunk = len;
+			if(!vmaccess(s, addr, chunk, write))
 				break;
 
 			if(addr+len > s->top) {
@@ -358,13 +392,21 @@ seg(Proc *p, ulong addr, int dolock)
 			if(dolock == 0)
 				return n;
 
-			qlock(&n->lk);
+			qlock(segpagelock(n));
 			if(addr >= n->base && addr < n->top)
 				return n;
-			qunlock(&n->lk);
+			qunlock(segpagelock(n));
 		}
 	}
 
+	/* A remote debugger must not retain an unpinned native Segment
+	 * while its owner can unmap/split it.  Remote native /proc/mem
+	 * access is deferred until explicit mapping pins exist. */
+	if(p == up && (n = vmmaplookup(p, addr)) != nil){
+		if(dolock)
+			qlock(segpagelock(n));
+		return n;
+	}
 	return 0;
 }
 
@@ -376,20 +418,21 @@ checkpages(void)
 	ulong addr, off;
 	Pte *p;
 	Page *pg;
-	Segment **sp, **ep, *s;
+	Segment *s;
+	int i;
 	
 	if(up == nil)
 		return;
 
 	checked = 0;
-	for(sp=up->seg, ep=&up->seg[NSEG]; sp<ep; sp++){
-		s = *sp;
+	for(i=0; i<NSEG+vmmapcount(up); i++){
+		s = segat(up, i);
 		if(s == nil)
 			continue;
-		qlock(&s->lk);
+		qlock(segpagelock(s));
 		for(addr=s->base; addr<s->top; addr+=BY2PG){
-			off = addr - s->base;
-			p = s->map[off/PTEMAPMEM];
+			off = segmapoff(s, addr);
+			p = segpagemap(s)[off/PTEMAPMEM];
 			if(p == 0)
 				continue;
 			pg = p->pages[(off&(PTEMAPMEM-1))/BY2PG];
@@ -398,7 +441,7 @@ checkpages(void)
 			checkmmu(addr, pg->pa);
 			checked++;
 		}
-		qunlock(&s->lk);
+		qunlock(segpagelock(s));
 	}
 	print("%ld %s: checked %d page table entries\n", up->pid, up->text, checked);
 }

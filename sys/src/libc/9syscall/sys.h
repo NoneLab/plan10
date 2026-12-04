@@ -50,3 +50,8 @@
 #define	PWRITE		51
 #define	TSEMACQUIRE	52
 #define NSEC		53
+#define P9VMMAP		54
+#define P9VMPROTECT	55
+#define P9VMUNMAP	56
+#define P9VMIMMUTABLE	57
+#define P9VMINHERIT	58

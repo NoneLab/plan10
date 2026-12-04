@@ -25,7 +25,6 @@ __init(void)
         __preinit_array_start[i]();
 
     count = __init_array_end - __init_array_start;
-    printf("Count : %d\n", count);
     for (i = 0; i < count; i++)
         __init_array_start[i]();
 }
@@ -33,12 +32,11 @@ __init(void)
 static void
 __fini()
 {
-    size_t count = 0;
-    size_t i = 0;
 
-    count = __fini_array_end - __fini_array_start;
-    for (i = 0; i < count; i++)
-        __fini_array_start[i]();
+    crtfini_t* p = __fini_array_end;
+
+    while (p != __fini_array_start)
+        (*--p)();
 }
 
 void
@@ -51,6 +49,7 @@ setprogname(const char *p)
     }
 }
 
+extern int main(int argc, char** argv);
 
 void
 __lib10c_init(int argc, char **argv)
@@ -64,7 +63,12 @@ __lib10c_init(int argc, char **argv)
     setvbuf(stderr, NULL, _IONBF, 0);
 #endif
 
+    if (atexit(__fini) != 0)
+        abort();
+
     __init();
+
+    exit(main(argc, argv));
 }
 
 void
