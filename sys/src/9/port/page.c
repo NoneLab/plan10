@@ -137,7 +137,7 @@ newpage(int clear, Segment **s, ulong va)
 		unlock(P9_LOCKPTR(&palloc));
 		dontalloc = 0;
 		if(s && *s) {
-			qunlock(&((*s)->lk));
+			qunlock(segpagelock(*s));
 			*s = 0;
 			dontalloc = 1;
 		}
@@ -588,7 +588,8 @@ checkpagerefs(void)
 void
 portcountpagerefs(ulong *ref, int print)
 {
-	ulong i, j, k, ns, n;
+	ulong i, j, k, ns, n, mapsize;
+	Pte **map;
 	Page **pg, *entry;
 	Proc *p;
 	Pte *pte;
@@ -601,21 +602,28 @@ portcountpagerefs(ulong *ref, int print)
 	ns = 0;
 	for(i=0; i<conf.nproc; i++){
 		p = proctab(i);
-		for(j=0; j<NSEG; j++){
-			s = p->seg[j];
-			if(s)
+		for(j=0; j<NSEG+vmmapcount(p); j++){
+			s = segat(p, j);
+			if(s){
 				s->mark = 0;
+				if(s->vmobject != nil)
+					s->vmobject->mark = 0;
+			}
 		}
 	}
 	for(i=0; i<conf.nproc; i++){
 		p = proctab(i);
-		for(j=0; j<NSEG; j++){
-			s = p->seg[j];
+		for(j=0; j<NSEG+vmmapcount(p); j++){
+			s = segat(p, j);
 			if(s == nil || s->mark++)
 				continue;
 			ns++;
-			for(k=0; k<s->mapsize; k++){
-				pte = s->map[k];
+			if(s->vmobject != nil && s->vmobject->mark++)
+				continue;
+			map = segpagemap(s);
+			mapsize = s->vmobject != nil ? s->vmobject->mapsize : s->mapsize;
+			for(k=0; k<mapsize; k++){
+				pte = map[k];
 				if(pte == nil)
 					continue;
 				for(pg = pte->first; pg <= pte->last; pg++){
@@ -637,8 +645,8 @@ portcountpagerefs(ulong *ref, int print)
 		iprint("%lud pages in %lud segments\n", n, ns);
 		for(i=0; i<conf.nproc; i++){
 			p = proctab(i);
-			for(j=0; j<NSEG; j++){
-				s = p->seg[j];
+			for(j=0; j<NSEG+vmmapcount(p); j++){
+				s = segat(p, j);
 				if(s == nil)
 					continue;
 				if(s->ref != s->mark){

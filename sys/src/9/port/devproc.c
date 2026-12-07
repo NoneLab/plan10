@@ -874,8 +874,8 @@ procread(Chan *c, void *va, long n, vlong off)
 		}
 		/* ignore stack, which is mostly non-existent */
 		l = 0;
-		for(i=1; i<NSEG; i++){
-			s = p->seg[i];
+		for(i=1; i<NSEG+vmmapcount(p); i++){
+			s = segat(p, i);
 			if(s)
 				l += s->top - s->base;
 		}
@@ -885,27 +885,49 @@ procread(Chan *c, void *va, long n, vlong off)
 		memmove(a, statbuf+offset, n);
 		return n;
 
-	case Qsegment:
-		j = 0;
-		for(i = 0; i < NSEG; i++) {
-			sg = p->seg[i];
-			if(sg == 0)
-				continue;
-			j += snprint(statbuf+j, sizeof statbuf - j,
-				"%-6s %c%c %.8lux %.8lux %4ld\n",
-				sname[sg->type&SG_TYPE],
-				sg->type&SG_RONLY ? 'R' : ' ',
-				sg->profile ? 'P' : ' ',
-				sg->base, sg->top, sg->ref);
-		}
-		if(offset >= j)
+	case Qsegment: {
+		/* Stream records rather than truncating at NSEG.  Copy to the
+		 * caller only after releasing the target's address-space lock. */
+		char line[128];
+		ulong pos, skip;
+		int len, take;
+
+		if(n <= 0)
 			return 0;
-		if(offset+n > j)
-			n = j-offset;
-		if(n == 0 && offset == 0)
-			exhausted("segments");
-		memmove(a, &statbuf[offset], n);
-		return n;
+		if(n > sizeof statbuf)
+			n = sizeof statbuf;
+		j = 0;
+		pos = 0;
+		qlock(&p->seglock);
+		if(p->pid != PID(c->qid)){
+			qunlock(&p->seglock);
+			error(Eprocdied);
+		}
+		for(i = 0; i < NSEG+vmmapcount(p) && j < n; i++) {
+			sg = segat(p, i);
+			if(sg == nil)
+				continue;
+			len = snprint(line, sizeof line,
+				"%-6s %c%c %.8lux %.8lux %4ld\n",
+				sg->vmowned ? "VM" : sname[sg->type&SG_TYPE],
+				sg->type&SG_RONLY ? 'R' : ' ',
+				sg->profile ? 'P' : ' ', sg->base, sg->top, sg->ref);
+			if(offset >= pos+len){
+				pos += len;
+				continue;
+			}
+			skip = offset > pos ? offset-pos : 0;
+			take = len-skip;
+			if(take > n-j)
+				take = n-j;
+			memmove(statbuf+j, line+skip, take);
+			j += take;
+			pos += len;
+		}
+		qunlock(&p->seglock);
+		memmove(a, statbuf, j);
+		return j;
+	}
 
 	case Qwait:
 		if(!canqlock(&p->qwaitr))
@@ -1349,6 +1371,7 @@ procctlreq(Proc *p, char *va, int n)
 			unbreak(p);
 			break;
 		case Stopped:
+			p->posixstopped = 0;
 			p->procctl = Proc_exitme;
 			postnote(p, 0, "sys: killed", NExit);
 			ready(p);
@@ -1393,11 +1416,13 @@ procctlreq(Proc *p, char *va, int n)
 	case CMstart:
 		if(p->state != Stopped)
 			error(Ebadctl);
+		p->posixstopped = 0;
 		ready(p);
 		break;
 	case CMstartstop:
 		if(p->state != Stopped)
 			error(Ebadctl);
+		p->posixstopped = 0;
 		p->procctl = Proc_traceme;
 		ready(p);
 		procstopwait(p, Proc_traceme);
@@ -1405,6 +1430,7 @@ procctlreq(Proc *p, char *va, int n)
 	case CMstartsyscall:
 		if(p->state != Stopped)
 			error(Ebadctl);
+		p->posixstopped = 0;
 		p->procctl = Proc_tracesyscall;
 		ready(p);
 		procstopwait(p, Proc_tracesyscall);
@@ -1513,6 +1539,10 @@ procctlmemio(Proc *p, ulong offset, int n, void *va, int read)
 		if(s == 0)
 			error(Ebadarg);
 
+		if(s->vmconceal || (s->vmprot != nil && !vmaccess(s, offset, 1, !read))){
+			qunlock(segpagelock(s));
+			error(Eperm);
+		}
 		if(offset+n >= s->top)
 			n = s->top-offset;
 
@@ -1520,7 +1550,7 @@ procctlmemio(Proc *p, ulong offset, int n, void *va, int read)
 			s = txt2data(p, s);
 
 		s->steal++;
-		soff = offset-s->base;
+		soff = segmapoff(s, offset);
 		if(waserror()) {
 			s->steal--;
 			nexterror();
@@ -1531,7 +1561,7 @@ procctlmemio(Proc *p, ulong offset, int n, void *va, int read)
 		s->steal--;
 	}
 	poperror();
-	pte = s->map[soff/PTEMAPMEM];
+	pte = segpagemap(s)[soff/PTEMAPMEM];
 	if(pte == 0)
 		panic("procctlmemio");
 	pg = pte->pages[(soff&(PTEMAPMEM-1))/BY2PG];
@@ -1589,7 +1619,7 @@ txt2data(Proc *p, Segment *s)
 	if(i == NSEG)
 		panic("segment gone");
 
-	qunlock(&s->lk);
+	qunlock(segpagelock(s));
 	putseg(s);
 	qlock(&ps->lk);
 	p->seg[i] = ps;

@@ -1,9 +1,14 @@
 /* Return a forked user process from the saved AMD64 Ureg to CPL3. */
+#include "fpcontext.h"
+
     .text
     .globl p9_amd64_forkret
     .type p9_amd64_forkret, @function
 p9_amd64_forkret:
     /* rsp points to the 184-byte Ureg saved by forkchild(). */
+    movq %rsp, %rax
+    andq $-16, %rax
+    fxrstor64 -P9_FXSAVE_BYTES(%rax)
     movq 0(%rsp), %rax
     movq 8(%rsp), %rbx
     movq 16(%rsp), %rcx

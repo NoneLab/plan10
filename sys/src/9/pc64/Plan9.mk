@@ -22,7 +22,8 @@ ARCH_INCLUDES := \
 
 ARCH_CFLAGS := \
     --target=$(TARGET_TRIPLE) \
-    -std=c11 \
+    -std=gnu11 \
+	-nostdlibinc \
     -O1 \
     -ffreestanding \
     -fno-builtin \
@@ -45,13 +46,20 @@ ARCH_CFLAGS := \
 ARCH_CPPFLAGS := $(ARCH_INCLUDES)
 
 # Native boot and userspace libraries share one AMD64 freestanding ABI.
-BOOT64_USER_CFLAGS := --target=$(TARGET_TRIPLE) -std=c11 -O1 -g -MMD -MP \
+BOOT64_USER_COMMON_FLAGS := --target=$(TARGET_TRIPLE) -O1 -g -nostdlibinc \
     -ffreestanding -fno-builtin -fno-stack-protector -fno-pic \
     -fno-plt -fno-asynchronous-unwind-tables -mno-red-zone \
     -ffunction-sections -fdata-sections -DP9_NATIVE_BOOT64 \
-    -Iamd64/include -Isys/include -Isys/src/9/boot \
-    -Isys/src/libc/9syscall -Isys/src/libc/amd64
+    -ffunction-sections -fdata-sections -DP9_NATIVE_BOOT64
 
+# Legacy Plan 9 C header paths; C++ uses the selected runtime's exports.
+BOOT64_USER_CFLAGS := $(BOOT64_USER_COMMON_FLAGS) -std=gnu11 -MMD -MP \
+     -Iamd64/include -Isys/include -Isys/src/9/boot \
+     -Isys/src/libc/9syscall -Isys/src/libc/amd64
+ 
+# Bootstrap C++ without a host C++ library or exception/RTTI runtime.
+BOOT64_USER_CXXFLAGS := $(BOOT64_USER_COMMON_FLAGS) -std=gnu++20 \
+    -nostdinc++ -fno-exceptions -fno-rtti
 
 # Embedded original /boot/boot image (optional).
 BOOT64_IMAGE ?= $(BUILD_DIR)/boot64/boot.6.out
@@ -135,7 +143,7 @@ LOCAL_OBJ_DIR := $(BUILD_DIR)/obj/pc64
 LOCAL_SRC_FILES := \
     dat.c config.c main.c console.c \
     clock.c portglobals.c bootmem.c mmu.c \
-    mmuproc.c segments.c trap64.c syscall64.c note64.c \
+    mmuproc.c segments.c trap64.c syscall64.c note64.c sigframe64.c \
     userentry.c userinit.c exec64.c traputil.c \
     procmach.c power.c errstr.c kentry.c \
     atomics.c sdide.c
@@ -198,6 +206,10 @@ $(SYSCALL_TABLE_HDR): \
 $(BUILD_DIR)/obj/pc64/syscall64.o: \
     $(SYSCALL_TABLE_HDR)
 
+include sys/src/lib10c/Plan9.mk
+include sys/src/lib9c/Plan9.mk
+include sys/src/libcxx/Plan9.mk
+include sys/src/libf/Plan9.mk
 
 # Source-local modules share this single dependency graph.
 # Include order matters: the machine ABI is set before user libraries.
@@ -233,6 +245,8 @@ include sys/src/cmd/disk/kfs/Plan9.mk
 
 include sys/src/cmd/Plan9.mk
 include sys/src/cmd/rc/Plan9.mk
+include sys/src/cmd/newhello/Plan9.mk
+include sys/src/cmd/ksh/Plan9.mk
 include rc/lib/Plan9.mk
 include tools/kfs/Plan9.mk
 
@@ -295,7 +309,7 @@ kernel: $(KERNEL_ELF) $(KERNEL_MB)
 # This port is currently uniprocessor and uses ISA COM1 for early output.
 QEMU           ?= qemu-system-x86_64
 QEMU_MACHINE   ?= pc
-QEMU_CPU       ?= qemu64
+QEMU_CPU       ?= max
 QEMU_MEMORY_MB ?= 1024
 QEMU_SMP       ?= 1
 QEMU_GDB_PORT  ?= 1234

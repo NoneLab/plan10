@@ -635,6 +635,17 @@ newproc(void)
 	p->mach = 0;
 	p->qnext = 0;
 	p->nchild = 0;
+	p->posixpgid = 0;
+	p->posixexeced = 0;
+	p->posixstopped = 0;
+	p->posixstopstatus = 0;
+	p->posixnstop = 0;
+	p->posixumask = 022;
+	posixsiginit(p);
+	memset(p->posixchildtime, 0, sizeof(p->posixchildtime));
+	p->posixnice = 0;
+	p->posixnicebase = PriNormal;
+	alarminit(p);
 	p->nwait = 0;
 	p->waitq = 0;
 	p->parent = 0;
@@ -667,6 +678,7 @@ newproc(void)
 	p->nargs = 0;
 	p->setargs = 0;
 	memset(p->seg, 0, sizeof p->seg);
+	memset(&p->vmmap, 0, sizeof p->vmmap);
 	p->pid = incref(&pidalloc);
 	pidhash(p);
 	p->noteid = incref(&noteidalloc);
@@ -727,6 +739,7 @@ procpriority(Proc *p, int pri, int fixed)
 		pri = Npriq - 1;
 	else if(pri < 0)
 		pri = 0;
+	p->posixnicebase = -1;	/* native priority overrides the POSIX view */
 	p->basepri = pri;
 	p->priority = pri;
 	if(fixed){
@@ -793,7 +806,7 @@ sleep(Rendez *r, int (*f)(void*), void *arg)
 	 */
 	r->p = up;
 
-	if((*f)(arg) || up->notepending){
+	if((*f)(arg) || up->notepending || posixsigready(up)){
 		/*
 		 *  if condition happened or a note is pending
 		 *  never mind
@@ -832,7 +845,9 @@ sleep(Rendez *r, int (*f)(void*), void *arg)
 		}
 	}
 
-	if(up->notepending) {
+	if(up->notepending || posixsigready(up)) {
+		/* Only a POSIX interruption may trigger POSIX SA_RESTART. */
+		up->posixsig.waitintr = !up->notepending && posixsigready(up);
 		up->notepending = 0;
 		splx(s);
 		if(up->procctl == Proc_exitme && up->closingfgrp)
@@ -933,9 +948,7 @@ wakeup(Rendez *r)
 int
 postnote(Proc *p, int dolock, char *n, int flag)
 {
-	int s, ret;
-	Rendez *r;
-	Proc *d, **l;
+	int ret;
 
 	if(dolock)
 		qlock(&p->debug);
@@ -953,6 +966,21 @@ postnote(Proc *p, int dolock, char *n, int flag)
 	if(dolock)
 		qunlock(&p->debug);
 
+	procinterrupt(p);
+	return ret;
+}
+
+/*
+ * Shared interruption of native sleep/rendezvous.  The caller publishes
+ * its event first (a Note or a deliverable POSIX signal).
+ */
+void
+procinterrupt(Proc *p)
+{
+	int s;
+	Rendez *r;
+	Proc *d, **l;
+
 	/* this loop is to avoid lock ordering problems. */
 	for(;;){
 		s = splhi();
@@ -966,7 +994,7 @@ postnote(Proc *p, int dolock, char *n, int flag)
 		/* try for the second lock */
 		if(canlock(P9_LOCKPTR(r))){
 			if(p->state != Wakeme || r->p != p)
-				panic("postnote: state %d %d %d", r->p != p, p->r != r, p->state);
+				panic("procinterrupt: state %d %d %d", r->p != p, p->r != r, p->state);
 			p->r = nil;
 			r->p = nil;
 			ready(p);
@@ -982,8 +1010,8 @@ postnote(Proc *p, int dolock, char *n, int flag)
 	unlock(&p->rlock);
 	splx(s);
 
-	if(p->state != Rendezvous)
-		return ret;
+	if(p->state != Rendezvous || p->rgrp == nil)
+		return;
 
 	/* Try and pull out of a rendezvous */
 	lock(P9_LOCKPTR(p->rgrp));
@@ -1000,7 +1028,6 @@ postnote(Proc *p, int dolock, char *n, int flag)
 		ready(p);
 	}
 	unlock(P9_LOCKPTR(p->rgrp));
-	return ret;
 }
 
 /*
@@ -1065,6 +1092,30 @@ freebroken(void)
 	return n;
 }
 
+/*
+ * Preserve the native exit text.  lib10c _exit supplies a decimal byte;
+ * other native errors have no numeric ABI and map to exit status 1.
+ */
+static int
+waitstatus(char *msg, int sig)
+{
+	uint code;
+
+	if(sig != 0)
+		return sig;
+	if(msg == nil || *msg == 0)
+		return 0;
+	code = 0;
+	while(*msg >= '0' && *msg <= '9'){
+		code = code*10 + *msg++ - '0';
+		if(code > 255)
+			return 1<<8;
+	}
+	if(*msg != 0 || code == 0)
+		return 1<<8;
+	return code<<8;
+}
+
 void
 pexit(char *exitstr, int freemem)
 {
@@ -1081,12 +1132,14 @@ pexit(char *exitstr, int freemem)
 
 	if(up->syscalltrace)
 		free(up->syscalltrace);
-	up->alarm = 0;
+	alarmcancel(up);
 	if (up->tt)
 		timerdel(P9_TIMERPTR(up));
 	pt = proctrace;
 	if(pt)
 		pt(up, SDead, 0);
+
+	posixgroupexit(up);
 
 	/* nil out all the resources under lock (free later) */
 	qlock(&up->debug);
@@ -1132,6 +1185,9 @@ pexit(char *exitstr, int freemem)
 		poperror();
 
 		wq->w.pid = up->pid;
+		wq->status = waitstatus(exitstr, up->posixsig.termsig);
+		wq->posixtime[0] = up->time[TUser] + up->posixchildtime[0];
+		wq->posixtime[1] = up->time[TSys] + up->posixchildtime[1];
 		utime = up->time[TUser] + up->time[TCUser];
 		stime = up->time[TSys] + up->time[TCSys];
 		wq->w.time[TUser] = tk2ms(utime);
@@ -1142,12 +1198,17 @@ pexit(char *exitstr, int freemem)
 		else
 			wq->w.msg[0] = '\0';
 
+		/* Lock order: debug (identity/disposition), then exl (waitq).
+		 * Posting may schedule, so it must happen after exl is dropped. */
+		qlock(&p->debug);
 		lock(&p->exl);
-		/*
-		 * Check that parent is still alive.
-		 */
-		if(p->pid == up->parentpid && p->state != Broken) {
+		if(p->pid == up->parentpid && p->state != Broken &&
+		   p->fgrp != nil && p->rgrp != nil) {
 			p->nchild--;
+			if(up->posixstopstatus){
+				up->posixstopstatus = 0;
+				p->posixnstop--;
+			}
 			p->time[TCUser] += utime;
 			p->time[TCSys] += stime;
 			/*
@@ -1157,15 +1218,19 @@ pexit(char *exitstr, int freemem)
 			 * daemon processes from accumulating lots of wait
 			 * records.
 		 	 */
-			if(p->nwait < 128) {
+			if(p->nwait < 128 && !posixsigautoreap(p)) {
 				wq->next = p->waitq;
 				p->waitq = wq;
 				p->nwait++;
 				wq = nil;
-				wakeup(&p->waitr);
 			}
-		}
-		unlock(&p->exl);
+			unlock(&p->exl);
+			posixsigpost(p, P9_SIGCHLD);
+			/* Wake even when the last child was automatically reaped. */
+			wakeup(&p->waitr);
+		}else
+			unlock(&p->exl);
+		qunlock(&p->debug);
 		if(wq)
 			free(wq);
 	}
@@ -1174,6 +1239,8 @@ pexit(char *exitstr, int freemem)
 		addbroken(up);
 
 	qlock(&up->seglock);
+	flushmmu();
+	vmmapclear(up);
 	es = &up->seg[NSEG];
 	for(s = up->seg; s < es; s++) {
 		if(*s) {
@@ -1212,17 +1279,105 @@ pexit(char *exitstr, int freemem)
 	panic("pexit");
 }
 
+/*
+ * Called at a userspace return boundary, with no syscall locks held.
+ * The signal selector marked the stop under Proc.debug. CONT or KILL
+ * may cancel it while we notify the parent. Recheck before scheduling.
+ */
+void
+posixjobstop(void)
+{
+    Proc *p = up->parent;
+    char *state;
+    int s, notify = 0, report = 0;
+
+    if(p != nil && up->parentpid != 0){
+        qlock(&p->debug);
+        lock(&p->exl);
+        if(p->pid == up->parentpid && p->fgrp != nil && p->rgrp != nil &&
+           up->posixstopped){
+            if(up->posixstopstatus == 0)
+                p->posixnstop++;
+            up->posixstopstatus = (up->posixstopped << 8) | 0x7f;
+            report = 1;
+            notify = !(p->posixsig.action[P9_SIGCHLD-1].flags & P9_SA_NOCLDSTOP);
+        }
+        unlock(&p->exl);
+        if(notify)
+            posixsigpost(p, P9_SIGCHLD);
+        if(report)
+            wakeup(&p->waitr);
+        qunlock(&p->debug);
+    }
+
+    qlock(&up->debug);
+    if(up->posixstopped){
+        /* pc64 is UP. Disable interrupts across the stop/dispatch
+         * transition so CONT cannot queue us before we have stopped. */
+        s = splhi();
+        state = up->psstate;
+        up->psstate = "Job stopped";
+        if(up->pdbg){
+            wakeup(&up->pdbg->sleep);
+            up->pdbg = nil;
+        }
+        qunlock(&up->debug);
+        up->state = Stopped;
+        sched();
+        up->psstate = state;
+        splx(s);
+    }else
+        qunlock(&up->debug);
+
+    /* A native /proc start can also release an existing Stopped Proc. */
+    qlock(&up->debug);
+    up->posixstopped = 0;
+    qunlock(&up->debug);
+}
+
+static int
+hasposixwaitq(void *x)
+{
+    Proc *p = x;
+    return p->posixnstop != 0 || p->waitq != nil || p->nchild == 0;
+}
+
+/* Only POSIX WUNTRACED consumes a stop report. Native await sees
+ * termination records only, with exactly its existing wait ABI. */
+static ulong
+waitstopped(Proc *parent, int *status)
+{
+    Proc *p;
+    int i;
+
+    if(parent->posixnstop == 0)
+        return 0;
+    for(i = 0; i < conf.nproc; i++){
+        p = proctab(i);
+        if(p->parentpid == parent->pid && p->posixstopstatus){
+            *status = p->posixstopstatus;
+            p->posixstopstatus = 0;
+            parent->posixnstop--;
+            return p->pid;
+        }
+    }
+    panic("posix stopped-child count");
+    return 0;
+}
+
 int
 haswaitq(void *x)
 {
 	Proc *p;
 
 	p = (Proc *)x;
-	return p->waitq != 0;
+	return p->waitq != nil || p->nchild == 0;
 }
 
+/* One wait queue serves both native and POSIX callers.  An empty
+ * queue after auto-reap is ECHILD, not a null record to dequeue. */
 ulong
-pwait(Waitmsg *w)
+pwaitflags(Waitmsg *w, int options, int *status)
 {
 	ulong cpid;
 	Waitq *wq;
@@ -1230,34 +1385,57 @@ pwait(Waitmsg *w)
 	if(!canqlock(&up->qwaitr))
 		error(Einuse);
 
-	if(waserror()) {
+	if(waserror()){
 		qunlock(&up->qwaitr);
 		nexterror();
 	}
 
-	lock(&up->exl);
-	if(up->nchild == 0 && up->waitq == 0) {
+	for(;;){
+		lock(&up->exl);
+		if((options & P9_WUNTRACED) && (cpid = waitstopped(up, status)) != 0){
+			unlock(&up->exl);
+			qunlock(&up->qwaitr);
+			poperror();
+			return cpid;
+		}
+		wq = up->waitq;
+		if(wq != nil){
+			up->waitq = wq->next;
+			up->nwait--;
+			up->posixchildtime[0] += wq->posixtime[0];
+			up->posixchildtime[1] += wq->posixtime[1];
+			unlock(&up->exl);
+			break;
+		}
+		if(up->nchild == 0){
+			unlock(&up->exl);
+			error(Enochild);
+		}
 		unlock(&up->exl);
-		error(Enochild);
+		if(options & P9_WNOHANG){
+			qunlock(&up->qwaitr);
+			poperror();
+			return 0;
+		}
+		sleep(&up->waitr, (options & P9_WUNTRACED) ? hasposixwaitq : haswaitq, up);
 	}
-	unlock(&up->exl);
-
-	sleep(&up->waitr, haswaitq, up);
-
-	lock(&up->exl);
-	wq = up->waitq;
-	up->waitq = wq->next;
-	up->nwait--;
-	unlock(&up->exl);
 
 	qunlock(&up->qwaitr);
 	poperror();
 
-	if(w)
+	if(w != nil)
 		memmove(w, &wq->w, sizeof(Waitmsg));
+	if(status != nil)
+		*status = wq->status;
 	cpid = wq->w.pid;
 	free(wq);
 	return cpid;
+}
+
+ulong
+pwait(Waitmsg *w)
+{
+	return pwaitflags(w, 0, nil);
 }
 
 Proc*
@@ -1313,7 +1491,7 @@ procdump(void)
 void
 procflushseg(Segment *s)
 {
-	int i, ns, nm, nwait;
+	int i, nm, nwait;
 	Proc *p;
 
 	/*
@@ -1325,17 +1503,15 @@ procflushseg(Segment *s)
 		p = &procalloc.arena[i];
 		if(p->state == Dead)
 			continue;
-		for(ns = 0; ns < NSEG; ns++)
-			if(p->seg[ns] == s){
-				p->newtlb = 1;
-				for(nm = 0; nm < conf.nmach; nm++){
-					if(MACHP(nm)->proc == p){
-						MACHP(nm)->flushmmu = 1;
-						nwait++;
-					}
+		if(vmmaphas(p, s)){
+			p->newtlb = 1;
+			for(nm = 0; nm < conf.nmach; nm++){
+				if(MACHP(nm)->proc == p){
+					MACHP(nm)->flushmmu = 1;
+					nwait++;
 				}
-				break;
 			}
+		}
 	}
 
 	if(nwait == 0)
@@ -1503,8 +1679,8 @@ killbig(char *why)
 		if(p->state == Dead || p->kp)
 			continue;
 		l = 0;
-		for(i=1; i<NSEG; i++) {
-			s = p->seg[i];
+		for(i=1; i<NSEG+vmmapcount(p); i++) {
+			s = segat(p, i);
 			if(s != 0)
 				l += s->top - s->base;
 		}
@@ -1514,6 +1690,8 @@ killbig(char *why)
 		}
 	}
 
+	if(kp == nil)
+		return;
 	print("%lud: %s killed: %s\n", kp->pid, kp->text, why);
 	for(p = procalloc.arena; p < ep; p++) {
 		if(p->state == Dead || p->kp)
@@ -1522,13 +1700,18 @@ killbig(char *why)
 			p->procctl = Proc_exitbig;
 	}
 	kp->procctl = Proc_exitbig;
-	for(i = 0; i < NSEG; i++) {
-		s = kp->seg[i];
-		if(s != 0 && canqlock(&s->lk)) {
+	/* Never traverse a changing dynamic map while reclaiming. */
+	if(!canqlock(&kp->seglock))
+		return;
+	for(i = 0; i < NSEG+vmmapcount(kp); i++) {
+		s = segat(kp, i);
+		/* Native objects may have aliases; reclaim them on exit. */
+		if(s != 0 && s->vmobject == nil && canqlock(segpagelock(s))) {
 			mfreeseg(s, s->base, (s->top - s->base)/BY2PG);
-			qunlock(&s->lk);
+			qunlock(segpagelock(s));
 		}
 	}
+	qunlock(&kp->seglock);
 }
 
 /*

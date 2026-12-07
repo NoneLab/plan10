@@ -36,6 +36,7 @@
 #define P9_TIMERPTR(p)      (p)
 #endif
 
+typedef struct Alarm	Alarm;
 typedef struct Alarms	Alarms;
 typedef struct Block	Block;
 typedef struct Chan	Chan;
@@ -109,6 +110,7 @@ typedef int    Devgen(Chan*, char*, Dirtab*, int, int, Dir*);
 #endif
 
 #include <fcall.h>
+#include "../../libc/9syscall/posixsignal.h"
 
 #define HOWMANY(x, y)	(((x)+((y)-1))/(y))
 #define ROUNDUP(x, y)	(HOWMANY((x), (y))*(y))	/* ceiling */
@@ -177,10 +179,19 @@ struct RWlock
 	int	writer;		/* number of writers */
 };
 
+/* One queue entry per alarm kind. A nil owner means not armed. */
+struct Alarm
+{
+	Alarm	*next;
+	Proc	*owner;
+	ulong	when;
+	int	sig;		/* zero for a native alarm note */
+};
+
 struct Alarms
 {
 	P9_EMBED_QLOCK;
-	Proc	*head;
+	Alarm	*head;
 };
 
 struct Sargs
@@ -479,7 +490,7 @@ enum
 #define pagedout(s)	(((ulong)s)==0 || onswap(s))
 #define swapaddr(s)	(((ulong)s)&~PG_ONSWAP)
 
-#define SEGMAXSIZE	(SEGMAPSIZE*PTEMAPMEM)
+#define SEGMAXSIZE	((ulong)SEGMAPSIZE*PTEMAPMEM)
 
 struct Physseg
 {
@@ -498,6 +509,38 @@ struct Sema
 	int	waiting;
 	Sema	*next;
 	Sema	*prev;
+};
+
+typedef struct Vmobject Vmobject;
+typedef struct Vmpager Vmpager;
+typedef struct Vmmap Vmmap;
+struct Vmmap
+{
+	Segment **entry;	/* sorted, non-overlapping native mappings */
+	int n;
+	int cap;
+};
+
+/* In-kernel page supply.  See vmobject.md for the lock/retry contract. */
+struct Vmpager
+{
+	char	*name;
+	int	(*pagein)(Segment**, ulong, Page**);
+};
+
+/* Backing indexed by object page number, not virtual address. */
+struct Vmobject
+{
+	QLock	lk;
+	const Vmpager *pager;
+	ulong	npages;
+	ulong	mapsize;
+	Pte	**map;
+	Pte	*smallmap[SSEGMAPSIZE];
+	Segment	*views;
+	ulong	nview;
+	ulong	mark;		/* debug page reference accounting */
+	int	shared;
 };
 
 struct Segment
@@ -521,6 +564,12 @@ struct Segment
 	Lock	semalock;
 	Sema	sema;
 	ulong	mark;		/* portcountrefs */
+	Vmobject *vmobject;	/* native backing; nil for legacy segments */
+	ulong	vmoffset;	/* first page in object */
+	Segment	*vmnext;	/* object view list, under object lk */
+	uchar	vmconceal;	/* deny /proc memory access */
+	uchar	vmowned;	/* native mmap reservation (rather than legacy data) */
+	uchar	*vmprot;	/* optional per-page P9VM protection, under backing lock */
 };
 
 enum
@@ -576,6 +625,7 @@ struct Fgrp
 {
 	P9_EMBED_REF;
 	Chan	**fd;
+	uchar	*fdflags;		/* POSIX override: bit 7 valid, bit 0 close-on-exec */
 	int	nfd;			/* number allocated */
 	int	maxfd;			/* highest fd in use */
 	int	exceed;			/* debugging */
@@ -610,6 +660,8 @@ struct Palloc
 struct Waitq
 {
 	Waitmsg	w;
+	int	status;		/* POSIX view; native Waitmsg is unchanged */
+	uvlong	posixtime[2];	/* own + waited descendants, in ticks */
 	Waitq	*next;
 };
 
@@ -658,7 +710,8 @@ enum
  */
 enum
 {
-	SSEG, TSEG, DSEG, BSEG, ESEG, LSEG, SEG1, SEG2, SEG3, SEG4, NSEG
+	SSEG, TSEG, DSEG, BSEG, ESEG, LSEG, SEG1, SEG2, SEG3, SEG4,
+	NSEG
 };
 
 enum
@@ -711,6 +764,21 @@ struct Schedq
 	int	n;
 };
 
+/* POSIX state belongs to a Proc, not to the namespace or note group. */
+typedef struct Posixsig Posixsig;
+struct Posixsig
+{
+    P9Sigaction action[P9_NSIG];
+    uint blocked;
+    uint pending;
+    ulong trampoline;	/* image-local lib10c return trampoline */
+    uint suspendmask;	/* mask to restore on sigsuspend return */
+    int suspended;	/* temporary mask belongs to sigsuspend */
+    int jobrestart;	/* terminal gate interrupted before I/O */
+    int waitintr;	/* syscall sleep interrupted by a POSIX signal */
+    int termsig;	/* signal causing exit, zero for native exits */
+};
+
 struct Proc
 {
 	Label	sched;		/* known to l.s */
@@ -726,7 +794,8 @@ struct Proc
 	int	state;
 	char	*psstate;	/* What /proc/#/status reports */
 	Segment	*seg[NSEG];
-	QLock	seglock;	/* locked whenever seg[] changes */
+	Vmmap	vmmap;		/* native anonymous address map */
+	QLock	seglock;	/* protects seg[] and vmmap mutations */
 	ulong	pid;
 	ulong	noteid;		/* Equivalent of note group */
 	Proc	*pidhash;	/* next proc in pid hash */
@@ -747,7 +816,17 @@ struct Proc
 	Fgrp	*closingfgrp;	/* used during teardown */
 
 	ulong	parentpid;
+	uint	posixumask;		/* applied only by POSIX creation wrappers */
+	ulong	posixpgid;		/* POSIX job group, not Pgrp or noteid */
+	int	posixstopped;		/* signal stop, distinct from debugger stop */
+	int	posixstopstatus;	/* unreported stop, protected by parent exl */
+	int	posixnstop;		/* stopped-child records, protected by exl */
+	int	posixexeced;		/* child has committed exec, under debug */
+	Posixsig posixsig;		/* independent of native Note state */
 	ulong	time[6];	/* User, Sys, Real; child U, S, R */
+	uvlong	posixchildtime[2];	/* consumed Waitq records, exl */
+	int	posixnice;
+	int	posixnicebase;	/* native priority at last POSIX change */
 
 	uvlong	kentry;		/* Kernel entry time stamp (for profiling) */
 	/*
@@ -776,8 +855,8 @@ struct Proc
 	Rendez	sleep;		/* place for syssleep/debug */
 	int	notepending;	/* note issued but not acted on */
 	int	kp;		/* true if a kernel process */
-	Proc	*palarm;	/* Next alarm time */
-	ulong	alarm;		/* Time of call */
+	Alarm	alarm;		/* native alarm note */
+	Alarm	posixalarm;	/* independent POSIX SIGALRM */
 	int	newtlb;		/* Pager has changed my pte's, I must flush */
 	int	noswap;		/* process is not swappable */
 

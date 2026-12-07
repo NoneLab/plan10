@@ -10,6 +10,7 @@
 #include "dat.h"
 #include "fns.h"
 #include "ureg.h"
+#include "fpcontext.h"
 #include <tos.h>
 
 extern void p9_amd64_forkret(void);
@@ -80,6 +81,7 @@ forkchild(Proc *p, Ureg *ur)
     p->sched.pc = (ulong)(uintptr)p9_amd64_forkret;
     saved = (Ureg*)(uintptr)p->sched.sp;
     memmove(saved, ur, sizeof(*saved));
+    memmove(p9fpcontext(saved), p9fpcontext(ur), P9_FXSAVE_BYTES);
     saved->ax = 0;
     p->psstate = 0;
     p->insyscall = 0;

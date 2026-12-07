@@ -4,6 +4,8 @@
  * Error-code vectors receive hardware-pushed error codes; the others get 0.
  * The saved Ureg is always 184 bytes and retains both CPL0/CPL3 stacks.
  */
+#include "fpcontext.h"
+
     .text
     .altmacro
 
@@ -80,9 +82,18 @@ p9_amd64_trap_entry:
     movq %rax, 176(%rsp)
 2:
     movq %rsp, %r12
-    movq %rsp, %rdi
     andq $-16, %rsp
+    subq $P9_FXSAVE_BYTES, %rsp
+    /* Clear reserved bytes before FXSAVE; a signal frame may expose the
+     * image to userspace. Preserve FP across nested IRQs as well. */
+    movq %rsp, %rdi
+    xorl %eax, %eax
+    movl $(P9_FXSAVE_BYTES / 8), %ecx
+    rep stosq
+    fxsave64 (%rsp)
+    movq %r12, %rdi
     call p9_amd64_trap
+    fxrstor64 (%rsp)
     movq %r12, %rsp
 
     testb $3, 208(%rsp)

@@ -13,7 +13,7 @@ p9_amd64_syscall(Ureg* ur)
     ulong scallnr, sp;
     long ret;
     char* err;
-    int s;
+    int s, restart;
 
     if (up == nil || !userureg(ur))
         panic("pc64: syscall without user process");
@@ -25,6 +25,8 @@ p9_amd64_syscall(Ureg* ur)
     up->scallnr = scallnr;
     up->insyscall = 1;
     up->nerrlab = 0;
+    up->posixsig.waitintr = 0;
+    up->posixsig.jobrestart = 0;
     m->syscall++;
     ret = -1;
 
@@ -45,6 +47,7 @@ p9_amd64_syscall(Ureg* ur)
     }
     else 
     {
+        ret = -1;
         err = up->syserrstr;
         up->syserrstr = up->errstr;
         up->errstr = err;
@@ -53,7 +56,18 @@ p9_amd64_syscall(Ureg* ur)
     if(up->nerrlab != 0)
         panic("pc64: syscall unbalanced error stack");
 
-    ur->ax = ret;
+    restart = ret < 0 &&
+        ((scallnr == P9WAITANY && up->posixsig.waitintr) ||
+         up->posixsig.jobrestart) && strcmp(up->syserrstr, Eintr) == 0 &&
+        ur->ip >= UTZERO+2;
+    up->posixsig.waitintr = 0;
+    up->posixsig.jobrestart = 0;
+
+    /* sigreturn has already restored the interrupted AX. */
+    if (scallnr != P9SIGRETURN || ret < 0)
+        ur->ax = ret;
+    if ((scallnr == EXEC || scallnr == P9EXECVE) && ret >= 0)
+        p9fpreset(ur);
     up->psstate = nil;
     up->insyscall = 0;
     splx(s);
@@ -66,4 +80,8 @@ p9_amd64_syscall(Ureg* ur)
 
     if (up->delaysched)
         sched();
+
+    p9sigdeliverwait(ur, restart && !up->notified);
+    if(scallnr == P9SIGSUSPEND)
+        posixsigendsuspend(up);
 }

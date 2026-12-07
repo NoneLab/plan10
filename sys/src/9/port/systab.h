@@ -54,7 +54,40 @@ Syscall syspread;
 Syscall syspwrite;
 Syscall systsemacquire;
 Syscall sysnsec;
+Syscall sysp9getcwd;
+Syscall sysp9access;
+Syscall sysp9dupfd;
+Syscall sysp9waitany;
+Syscall sysp9fdctl;
+Syscall sysp9clock;
+Syscall sysp9umask;
+Syscall sysp9unlink;
+Syscall sysp9open;
+Syscall sysp9execve;
+Syscall sysp9envread;
+Syscall sysp9sigaction;
+Syscall sysp9sigmask;
+Syscall sysp9sigpending;
+Syscall sysp9kill;
+Syscall sysp9sigsuspend;
+Syscall sysp9alarm;
+Syscall sysp9getrusage;
+Syscall sysp9nice;
+Syscall sysp9getpgid;
+Syscall sysp9setpgid;
+Syscall sysp9killpg;
+Syscall sysp9ttyctl;
+#ifdef PTE_NOEXEC
+Syscall sysp9sigreturn;
+#endif
 Syscall	sysdeath;
+#ifdef PTE_NOEXEC
+Syscall sysp9vmmap;
+Syscall sysp9vmprotect;
+Syscall sysp9vmunmap;
+Syscall sysp9vmimmutable;
+Syscall sysp9vminherit;
+#endif
 
 Syscall *systab[]={
 	[SYSR1]		sysr1,
@@ -109,6 +142,39 @@ Syscall *systab[]={
 	[PWRITE]	syspwrite,
 	[TSEMACQUIRE]	systsemacquire,
 	[NSEC]		sysnsec,
+	[P9GETCWD]	sysp9getcwd,
+	[P9ACCESS]	sysp9access,
+	[P9DUPFD]	sysp9dupfd,
+	[P9WAITANY]	sysp9waitany,
+	[P9FDCTL]	sysp9fdctl,
+	[P9CLOCK]	sysp9clock,
+	[P9UMASK]	sysp9umask,
+	[P9UNLINK]	sysp9unlink,
+	[P9OPEN]	sysp9open,
+	[P9EXECVE]	sysp9execve,
+	[P9ENVREAD]	sysp9envread,
+	[P9SIGACTION]	sysp9sigaction,
+	[P9SIGMASK]	sysp9sigmask,
+	[P9SIGPENDING]	sysp9sigpending,
+	[P9KILL]	sysp9kill,
+	[P9SIGSUSPEND]	sysp9sigsuspend,
+	[P9ALARM]	sysp9alarm,
+	[P9GETRUSAGE]	sysp9getrusage,
+	[P9NICE]		sysp9nice,
+	[P9GETPGID]	sysp9getpgid,
+	[P9SETPGID]	sysp9setpgid,
+	[P9KILLPG]	sysp9killpg,
+	[P9TTYCTL]	sysp9ttyctl,
+#ifdef PTE_NOEXEC
+	[P9SIGRETURN]	sysp9sigreturn,
+#endif
+#ifdef PTE_NOEXEC
+	[P9VMMAP]	 sysp9vmmap,
+	[P9VMPROTECT]	 sysp9vmprotect,
+	[P9VMUNMAP]	 sysp9vmunmap,
+	[P9VMIMMUTABLE]	 sysp9vmimmutable,
+	[P9VMINHERIT]	 sysp9vminherit,
+#endif
 };
 
 char *sysctab[]={
@@ -164,6 +230,39 @@ char *sysctab[]={
 	[PWRITE]	"Pwrite",
 	[TSEMACQUIRE]	"Tsemacquire",
 	[NSEC]		"Nsec",
+	[P9GETCWD]	"Getcwd",
+	[P9ACCESS]	"Access",
+	[P9DUPFD]	"Dupfd",
+	[P9WAITANY]	"Waitany",
+	[P9FDCTL]	"Fdctl",
+	[P9CLOCK]	"Clock",
+	[P9UMASK]	"Umask",
+	[P9UNLINK]	"Unlink",
+	[P9OPEN]	"Posixopen",
+	[P9EXECVE]	"Execve",
+	[P9ENVREAD]	"Envread",
+	[P9SIGACTION]	"Sigaction",
+	[P9SIGMASK]	"Sigmask",
+	[P9SIGPENDING]	"Sigpending",
+	[P9KILL]	"Kill",
+	[P9SIGSUSPEND]	"Sigsuspend",
+	[P9ALARM]	"Posixalarm",
+	[P9GETRUSAGE]	"Getrusage",
+	[P9NICE]		"Nice",
+	[P9GETPGID]	"Getpgid",
+	[P9SETPGID]	"Setpgid",
+	[P9KILLPG]	"Killpg",
+	[P9TTYCTL]	"Ttyctl",
+#ifdef PTE_NOEXEC
+	[P9SIGRETURN]	"Sigreturn",
+#endif
+#ifdef PTE_NOEXEC
+	[P9VMMAP]	 "Vmmap",
+	[P9VMPROTECT]	 "Vmprotect",
+	[P9VMUNMAP]	 "Vmunmap",
+	[P9VMIMMUTABLE]	 "Vmimmutable",
+	[P9VMINHERIT]	 "Vminherit",
+#endif
 };
 
 int nsyscall = (sizeof systab/sizeof systab[0]);
