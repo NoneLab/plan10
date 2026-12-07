@@ -1,5 +1,6 @@
 #include <signal.h>
 #include <errno.h>
+#include <unistd.h>
 #include "native_syscall.h"
 #include "../../libc/9syscall/posixsignal.h"
 
@@ -24,10 +25,23 @@ _Static_assert(SA_ONSTACK == P9_SA_ONSTACK && SA_RESTART == P9_SA_RESTART &&
     SA_NODEFER == P9_SA_NODEFER && SA_NOCLDWAIT == P9_SA_NOCLDWAIT &&
     SA_SIGINFO == P9_SA_SIGINFO, "action flags");
 
+/*
+ * The kernel enters this function using the normal AMD64 calling ABI.
+ * A returning handler restores the interrupted context by sigreturn.
+ * A siglongjmp may abandon the frame; no kernel-side frame stack remains.
+ */
+static __attribute__((noreturn)) void
+sigtrampoline(int sig, void (*handler)(int), void *frame)
+{
+    handler(sig);
+    (void)P9_CALL(P9SIGRETURN, frame, 0, 0, 0, 0);
+    _exit(127); /* a successful sigreturn never returns here */
+}
+
 __dso_hidden int
 HIDDEN(sigaction)(int sig, const struct sigaction *act, struct sigaction *old)
 {
-    return (int)__lib10c_sysresult(P9_CALL(P9SIGACTION, sig, act, old, 0, 0));
+    return (int)__lib10c_sysresult(P9_CALL(P9SIGACTION, sig, act, old, sigtrampoline, 0));
 }
 
 __dso_hidden int
@@ -47,12 +61,22 @@ sigpending(sigset_t *set)
 }
 DEF_STRONG(sigpending);
 
-/* Thread-directed delivery is outside Phase 3.1. */
+int
+kill(pid_t pid, int sig)
+{
+    return (int)__lib10c_sysresult(P9_CALL(P9KILL, pid, sig, 0, 0, 0));
+}
+DEF_STRONG(kill);
+
+/* OpenBSD raise() uses thrkill(0, sig, NULL) for the calling thread.
+ * The current runtime is single-threaded; other targets are unsupported. */
 __dso_hidden int
 HIDDEN(thrkill)(pid_t tid, int sig, void *tcb)
 {
-    (void)tid; (void)sig; (void)tcb;
-    errno = ENOSYS;
-    return -1;
+    if(tid != 0 || tcb != NULL){
+        errno = ENOTSUP;
+        return -1;
+    }
+    return kill(getpid(), sig);
 }
 DEF_STRONG(thrkill);

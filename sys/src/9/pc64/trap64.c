@@ -64,8 +64,11 @@ trapinit0(void)
 static void
 p9_amd64_usernote(Ureg* ur)
 {
-    if (up != nil && userureg(ur) && (up->procctl || up->nnote))
+    if (up == nil || !userureg(ur))
+        return;
+    if (up->procctl || up->nnote)
         notify(ur);
+    p9sigdeliver(ur);
 }
 
 /*

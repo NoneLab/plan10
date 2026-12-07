@@ -232,13 +232,31 @@ include $(BUILD_USER_EXECUTABLE)
 .PHONY: posix-signal-build
 posix-signal-build: $(LOCAL_BUILT_MODULE)
 
-$(BUILD_DIR)/tests/posixsignal-host: tests/amd64/posixsignal_host.c sys/src/9/port/posixsignal.c sys/src/9/port/portdat.h sys/src/libc/9syscall/posixsignal.h
+$(BUILD_DIR)/tests/posixsignal-host: tests/amd64/posixsignal_host.c sys/src/9/port/posixsignal.c sys/src/9/pc64/sigframe64.c sys/src/9/port/portdat.h sys/src/libc/9syscall/posixsignal.h sys/src/9/pc64/fpcontext.h
 	@mkdir -p "$(dir $@)"
-	$(CLANG) $(HOST_TEST_FLAGS) tests/amd64/posixsignal_host.c sys/src/9/port/posixsignal.c -o "$@"
+	$(CLANG) $(HOST_TEST_FLAGS) tests/amd64/posixsignal_host.c sys/src/9/port/posixsignal.c sys/src/9/pc64/sigframe64.c -o "$@"
 
 .PHONY: posixsignal-check
 posixsignal-check: $(BUILD_DIR)/tests/posixsignal-host
 	$(BUILD_DIR)/tests/posixsignal-host
-	@echo "POSIX signal state host test: PASS"
+	@echo "POSIX signal state/delivery host test: PASS"
 
 check: posixsignal-check
+
+# POSIX signal posting, delivery and return regression (Phase 3.2).
+include $(CLEAR_VARS)
+LOCAL_MODULE := posix-delivery
+LOCAL_TARGET := userspace
+LOCAL_SRC_FILES := lib10c_posix_delivery.c
+LOCAL_OBJ_DIR := $(BUILD_DIR)/obj/posix-delivery
+LOCAL_CFLAGS := $(BOOT64_USER_CFLAGS) -nostdlibinc
+LOCAL_CRT := crt0-lib10c-amd64
+LOCAL_SYSTEM_STATIC_LIBRARIES := lib10c
+ifeq ($(POSIX_DELIVERY_TEST),1)
+LOCAL_INSTALL_IMAGE := kfs
+LOCAL_INSTALL_PATH := /bin
+endif
+include $(BUILD_USER_EXECUTABLE)
+
+.PHONY: posix-delivery-build
+posix-delivery-build: $(LOCAL_BUILT_MODULE)

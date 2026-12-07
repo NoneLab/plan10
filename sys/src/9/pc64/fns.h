@@ -214,3 +214,6 @@ int	xchgw(ushort*, int);
 #define L32GET(p)	(((u32int)L16GET((p)+2)<<16)|L16GET(p))
 
 void p9_amd64_syscall(Ureg*);
+void *p9fpcontext(Ureg*);
+void p9fpreset(Ureg*);
+void p9sigdeliver(Ureg*);

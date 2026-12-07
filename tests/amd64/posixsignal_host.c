@@ -1,23 +1,114 @@
-/* Host test of the real Phase 3.1 kernel implementation.
- * No delivery, scheduler or user-memory emulation. */
+/* Host test of actual signal state/posting/selection. No machine frame or scheduler emulation. */
 #include "u.h"
 #include "../../sys/src/9/port/lib.h"
 #include "../../sys/src/9/pc64/mem.h"
 #include "../../sys/src/9/pc64/dat.h"
 #include "../../sys/src/9/pc64/fns.h"
+#include <ureg.h>
+#include "../../sys/src/9/pc64/fpcontext.h"
 
 static Proc p, child;
 static Mach mach;
 Mach *p9_amd64_current_mach = &mach;
 char Ebadarg[] = "bad arg in system call";
+static int wakes;
+static int privileged;
+const uchar p9_initialfp[P9_FXSAVE_BYTES] = {0x7f, 3, [24] = 0x80, [25] = 0x1f};
+
+int
+spllo(void)
+{
+    return 0;
+}
+
+void
+splx(int s)
+{
+    USED(s);
+}
+
+int
+okaddr(ulong addr, ulong len, int write)
+{
+    USED(write);
+    return addr >= UTZERO && addr < USTKTOP && len <= USTKTOP-addr;
+}
+
+void
+kstrcpy(char *dst, char *src, int n)
+{
+    int i;
+    for(i = 0; i < n-1 && src[i]; i++)
+        dst[i] = src[i];
+    dst[i] = 0;
+}
+
+int
+snprint(char *buf, int n, char *fmt, ...)
+{
+    USED(buf);
+    USED(n);
+    USED(fmt);
+    __builtin_trap(); /* unexpected fatal disposition */
+}
+
+void
+pexit(char *msg, int freemem)
+{
+    USED(msg);
+    USED(freemem);
+    __builtin_trap();
+}
+
+void
+qlock(QLock *q)
+{
+    USED(q);
+}
+
+void
+qunlock(QLock *q)
+{
+    USED(q);
+}
+
+int
+iseve(void)
+{
+    return privileged;
+}
+
+int
+procindex(ulong pid)
+{
+    if(pid == p.pid)
+        return 0;
+    if(pid == child.pid)
+        return 1;
+    return -1;
+}
+
+Proc*
+proctab(int i)
+{
+    return i == 0 ? &p : &child;
+}
+
+void
+procinterrupt(Proc *target)
+{
+    USED(target);
+    wakes++;
+}
 
 static void *errorlabel[5];
 static int expecterror;
+static char *expected = Ebadarg;
 
 void
 error(char *s)
 {
-    if(!expecterror || s != Ebadarg)
+    if(!expecterror || strcmp(s, expected) != 0)
         __builtin_trap();
     __builtin_longjmp(errorlabel, 1);
 }
@@ -34,6 +125,8 @@ validaddr(ulong addr, ulong n, int write)
 extern long sysp9sigaction(ulong*);
 extern long sysp9sigmask(ulong*);
 extern long sysp9sigpending(ulong*);
+extern long sysp9kill(ulong*);
+extern long sysp9sigreturn(ulong*);
 
 #define CHECK(x) do { if(!(x)) return __LINE__; } while(0)
 
@@ -70,6 +163,7 @@ main(void)
     arg[0] = User1;
     arg[1] = (ulong)&act;
     arg[2] = (ulong)&old;
+    arg[3] = 0x5678;
     CHECK(sysp9sigaction(arg) == 0 && old.handler == P9_SIG_DFL);
     CHECK(p.posixsig.action[User1-1].handler == act.handler);
     CHECK(p.posixsig.action[User1-1].mask == P9_SIGBIT(User2));
@@ -119,5 +213,127 @@ main(void)
     posixsigexec(&p);
     CHECK(p.posixsig.pending == P9_SIGBIT(User1));
     CHECK(p.nnote == 2 && p.noteid == 42);
+
+    /* Post to a live Proc using native identity checks. */
+    p.pid = 10;
+    p.user = "alice";
+    p.state = Running;
+    p.fgrp = (Fgrp*)1;
+    p.rgrp = (Rgrp*)1;
+    child.pid = 11;
+    child.user = "bob";
+    child.state = Ready;
+    child.fgrp = (Fgrp*)1;
+    child.rgrp = (Rgrp*)1;
+    posixsiginit(&p);
+    posixsiginit(&child);
+    arg[0] = child.pid;
+    arg[1] = User1;
+    expected = "POSIX signal permission denied";
+    CHECK(rejected(sysp9kill, arg));
+    CHECK(child.posixsig.pending == 0 && wakes == 0);
+    privileged = 1;
+    arg[1] = 0;
+    CHECK(sysp9kill(arg) == 0 && wakes == 0);
+    arg[0] = 99;
+    expected = "POSIX no such process";
+    CHECK(rejected(sysp9kill, arg));
+
+    child.posixsig.blocked = P9_SIGBIT(User1);
+    child.posixsig.action[User1-1] = (P9Sigaction){
+        0x1234, P9_SIGBIT(User2), P9_SA_RESETHAND
+    };
+    child.posixsig.trampoline = 0x5678;
+    arg[0] = child.pid;
+    arg[1] = User1;
+    CHECK(sysp9kill(arg) == 0 && sysp9kill(arg) == 0);
+    CHECK(child.posixsig.pending == P9_SIGBIT(User1));
+    CHECK(!posixsigready(&child) && wakes == 0);
+    posixsigrestore(&child, 0);
+    CHECK(posixsigready(&child));
+    {
+        ulong trampoline;
+        uint before;
+        P9Sigaction selected;
+        CHECK(posixsigtake(&child, &selected, &before, &trampoline) == User1);
+        CHECK(selected.handler == 0x1234 && before == 0 && trampoline == 0x5678);
+        CHECK(child.posixsig.action[User1-1].handler == P9_SIG_DFL);
+        CHECK(child.posixsig.blocked == (P9_SIGBIT(User1)|P9_SIGBIT(User2)));
+        CHECK(child.posixsig.pending == 0);
+        posixsigrestore(&child, before);
+    }
+    arg[1] = P9_SIGCHLD;
+    CHECK(sysp9kill(arg) == 0 && child.posixsig.pending == 0);
+    arg[1] = P9_SIGSTOP;
+    expected = "POSIX signal operation not supported";
+    CHECK(rejected(sysp9kill, arg));
+    arg[1] = User2;
+    CHECK(sysp9kill(arg) == 0 && wakes == 1);
+    CHECK(posixsigready(&child));
+    CHECK(p.nnote == 2 && p.noteid == 42);
+
+    /* Real machine-dependent delivery/return, with simulated user
+     * stack and trap storage. No privileged instructions are executed. */
+    {
+        static uchar userstack[4096] __attribute__((aligned(16)));
+        static uchar trapstorage[1024] __attribute__((aligned(16)));
+        Ureg *ur = (Ureg*)(trapstorage+P9_FXSAVE_BYTES);
+        Ureg saved;
+        Ureg *frame;
+        uchar *fp;
+        uint *mxcsr;
+        uint beforemask;
+        posixsiginit(&p);
+        p.errstr = p.errbuf0;
+        p.syserrstr = p.errbuf1;
+        strcpy(p.errstr, "previous");
+        strcpy(p.syserrstr, "interrupted");
+        memset(ur, 0, sizeof(*ur));
+        ur->ip = 0x1234;
+        ur->sp = (ulong)(userstack+sizeof(userstack)-16);
+        ur->cs = UESEL;
+        ur->ss = UDSEL;
+        ur->flags = 0x602;
+        ur->ax = 42;
+        ur->r12 = 0xabc;
+        saved = *ur;
+        p.dbgreg = ur;
+        p9fpreset(ur);
+        fp = p9fpcontext(ur);
+        fp[160] = 0xa5;
+        p.posixsig.action[User1-1] = (P9Sigaction){0x2345, P9_SIGBIT(User2), 0};
+        p.posixsig.trampoline = 0x3456;
+        p.posixsig.pending = P9_SIGBIT(User1);
+        p.posixsig.blocked = P9_SIGBIT(2);
+        beforemask = p.posixsig.blocked;
+        memset(userstack, 0x9a, sizeof(userstack));
+        p9sigdeliver(ur);
+        CHECK(ur->ip == 0x3456 && ur->di == User1 && ur->si == 0x2345);
+        CHECK((ur->sp & 15) == 8 && (ur->flags & 0x400) == 0);
+        CHECK(p.posixsig.blocked == (beforemask|P9_SIGBIT(User1)|P9_SIGBIT(User2)));
+        CHECK(userstack[sizeof(userstack)-32] == 0x9a); /* red zone */
+        frame = (Ureg*)ur->dx;
+        CHECK(frame->ax == 42 && frame->r12 == 0xabc);
+        arg[0] = (ulong)frame;
+        expected = Ebadarg;
+        frame->cs = KESEL;
+        CHECK(rejected(sysp9sigreturn, arg));
+        frame->cs = UESEL;
+        mxcsr = (uint*)((uchar*)frame+ROUND(sizeof(Ureg)+8, 16)+24);
+        *mxcsr = 0xffffffff;
+        CHECK(rejected(sysp9sigreturn, arg));
+        *mxcsr = 0x1f80;
+        fp[160] = 0;
+        strcpy(p.errstr, "handler error");
+        strcpy(p.syserrstr, "handler syscall error");
+        frame->flags |= 0x3000; /* cannot restore IOPL */
+        CHECK(sysp9sigreturn(arg) == 0);
+        CHECK(ur->ip == saved.ip && ur->sp == saved.sp &&
+            ur->ax == saved.ax && ur->r12 == saved.r12);
+        CHECK(ur->flags == saved.flags && fp[160] == 0xa5);
+        CHECK(p.posixsig.blocked == beforemask);
+        CHECK(strcmp(p.errstr, "previous") == 0 &&
+            strcmp(p.syserrstr, "interrupted") == 0);
+    }
     return 0;
 }

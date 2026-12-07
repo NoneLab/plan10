@@ -3,6 +3,7 @@
     .type p9_amd64_iretuser, @function
 p9_amd64_iretuser:
     cli
+    fxrstor64 p9_initialfp(%rip)
     pushq 176(%rdi)           /* SS */
     pushq 168(%rdi)           /* RSP */
     pushq 160(%rdi)           /* RFLAGS */
@@ -27,4 +28,15 @@ p9_amd64_iretuser:
     movq 40(%rdi), %rdi
     iretq
     .size p9_amd64_iretuser, . - p9_amd64_iretuser
+    /* Architectural reset image; no stale kernel SIMD registers. */
+    .section .rodata,"a",@progbits
+    .p2align 4
+    .globl p9_initialfp
+p9_initialfp:
+    .short 0x037f
+    .zero 22
+    .long 0x1f80
+    .zero 484
+    .size p9_initialfp, . - p9_initialfp
+
     .section .note.GNU-stack,"",@progbits

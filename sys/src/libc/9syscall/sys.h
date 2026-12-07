@@ -69,3 +69,5 @@
 #define P9SIGACTION	70
 #define P9SIGMASK	71
 #define P9SIGPENDING	72
+#define P9KILL		73
+#define P9SIGRETURN	74

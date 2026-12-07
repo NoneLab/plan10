@@ -143,7 +143,7 @@ LOCAL_OBJ_DIR := $(BUILD_DIR)/obj/pc64
 LOCAL_SRC_FILES := \
     dat.c config.c main.c console.c \
     clock.c portglobals.c bootmem.c mmu.c \
-    mmuproc.c segments.c trap64.c syscall64.c note64.c \
+    mmuproc.c segments.c trap64.c syscall64.c note64.c sigframe64.c \
     userentry.c userinit.c exec64.c traputil.c \
     procmach.c power.c errstr.c kentry.c \
     atomics.c sdide.c

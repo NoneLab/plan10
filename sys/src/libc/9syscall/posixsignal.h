@@ -9,7 +9,16 @@
 enum {
     P9_NSIG = 32,
     P9_SIGKILL = 9,
+    P9_SIGURG = 16,
     P9_SIGSTOP = 17,
+    P9_SIGTSTP = 18,
+    P9_SIGCONT = 19,
+    P9_SIGCHLD = 20,
+    P9_SIGTTIN = 21,
+    P9_SIGTTOU = 22,
+    P9_SIGIO = 23,
+    P9_SIGWINCH = 28,
+    P9_SIGINFO = 29,
     P9_SIGTHR = 32,       /* reserved for the thread runtime */
 
     P9_SIG_DFL = 0,

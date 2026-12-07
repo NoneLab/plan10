@@ -53,7 +53,11 @@ p9_amd64_syscall(Ureg* ur)
     if(up->nerrlab != 0)
         panic("pc64: syscall unbalanced error stack");
 
-    ur->ax = ret;
+    /* sigreturn has already restored the interrupted AX. */
+    if (scallnr != P9SIGRETURN || ret < 0)
+        ur->ax = ret;
+    if ((scallnr == EXEC || scallnr == P9EXECVE) && ret >= 0)
+        p9fpreset(ur);
     up->psstate = nil;
     up->insyscall = 0;
     splx(s);
@@ -66,4 +70,6 @@ p9_amd64_syscall(Ureg* ur)
 
     if (up->delaysched)
         sched();
+
+    p9sigdeliver(ur);
 }

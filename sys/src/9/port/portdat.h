@@ -759,6 +759,7 @@ struct Posixsig
     P9Sigaction action[P9_NSIG];
     uint blocked;
     uint pending;
+    ulong trampoline;	/* image-local lib10c return trampoline */
 };
 
 struct Proc

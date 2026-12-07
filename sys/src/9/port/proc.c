@@ -796,7 +796,7 @@ sleep(Rendez *r, int (*f)(void*), void *arg)
 	 */
 	r->p = up;
 
-	if((*f)(arg) || up->notepending){
+	if((*f)(arg) || up->notepending || posixsigready(up)){
 		/*
 		 *  if condition happened or a note is pending
 		 *  never mind
@@ -835,7 +835,7 @@ sleep(Rendez *r, int (*f)(void*), void *arg)
 		}
 	}
 
-	if(up->notepending) {
+	if(up->notepending || posixsigready(up)) {
 		up->notepending = 0;
 		splx(s);
 		if(up->procctl == Proc_exitme && up->closingfgrp)
@@ -936,9 +936,7 @@ wakeup(Rendez *r)
 int
 postnote(Proc *p, int dolock, char *n, int flag)
 {
-	int s, ret;
-	Rendez *r;
-	Proc *d, **l;
+	int ret;
 
 	if(dolock)
 		qlock(&p->debug);
@@ -956,6 +954,21 @@ postnote(Proc *p, int dolock, char *n, int flag)
 	if(dolock)
 		qunlock(&p->debug);
 
+	procinterrupt(p);
+	return ret;
+}
+
+/*
+ * Shared interruption of native sleep/rendezvous.  The caller publishes
+ * its event first (a Note or a deliverable POSIX signal).
+ */
+void
+procinterrupt(Proc *p)
+{
+	int s;
+	Rendez *r;
+	Proc *d, **l;
+
 	/* this loop is to avoid lock ordering problems. */
 	for(;;){
 		s = splhi();
@@ -969,7 +982,7 @@ postnote(Proc *p, int dolock, char *n, int flag)
 		/* try for the second lock */
 		if(canlock(P9_LOCKPTR(r))){
 			if(p->state != Wakeme || r->p != p)
-				panic("postnote: state %d %d %d", r->p != p, p->r != r, p->state);
+				panic("procinterrupt: state %d %d %d", r->p != p, p->r != r, p->state);
 			p->r = nil;
 			r->p = nil;
 			ready(p);
@@ -985,8 +998,8 @@ postnote(Proc *p, int dolock, char *n, int flag)
 	unlock(&p->rlock);
 	splx(s);
 
-	if(p->state != Rendezvous)
-		return ret;
+	if(p->state != Rendezvous || p->rgrp == nil)
+		return;
 
 	/* Try and pull out of a rendezvous */
 	lock(P9_LOCKPTR(p->rgrp));
@@ -1003,7 +1016,6 @@ postnote(Proc *p, int dolock, char *n, int flag)
 		ready(p);
 	}
 	unlock(P9_LOCKPTR(p->rgrp));
-	return ret;
 }
 
 /*

@@ -6,14 +6,69 @@
 #include "../port/error.h"
 
 /*
- * Phase 3.1: disposition and mask only.
+ * Dispositions and pending updates are serialized by Proc.debug, just
+ * like the native Note queue.  Sleep cannot acquire a QLock, so its
+ * readiness test uses atomic loads of the two masks.
  *
- * Only the current process accesses this state, except when preparing
- * an unpublished child.  Phase 3.2 must serialize external posting
- * and delivery before introducing asynchronous writers.
- *
- * Native notify/noted, note groups and Note queues are unchanged.
+ * The existing pc64 port is uniprocessor.  No separate signal queue,
+ * process table, or scheduler is introduced.
  */
+static int
+defaultignore(int sig)
+{
+    switch(sig){
+    case P9_SIGURG:
+    case P9_SIGCHLD:
+    case P9_SIGIO:
+    case P9_SIGWINCH:
+    case P9_SIGINFO:
+        return 1;
+    }
+    return 0;
+}
+
+static int
+jobcontrol(int sig)
+{
+    switch(sig){
+    case P9_SIGSTOP:
+    case P9_SIGTSTP:
+    case P9_SIGCONT:
+    case P9_SIGTTIN:
+    case P9_SIGTTOU:
+        return 1;
+    }
+    return 0;
+}
+
+static int
+ignored(P9Sigaction *a, int sig)
+{
+    return a->handler == P9_SIG_IGN ||
+        (a->handler == P9_SIG_DFL && defaultignore(sig));
+}
+
+static uint
+pending(Proc *p)
+{
+    uint bits, mask;
+
+    bits = __atomic_load_n(&p->posixsig.pending, __ATOMIC_ACQUIRE);
+    mask = __atomic_load_n(&p->posixsig.blocked, __ATOMIC_ACQUIRE);
+    bits &= ~mask;
+    /* Do not nest a POSIX handler inside a native Note handler.
+     * SIGKILL is the exception: it does not invoke a handler. */
+    if(p->notified)
+        bits &= P9_SIGBIT(P9_SIGKILL);
+    return bits;
+}
+
+int
+posixsigready(Proc *p)
+{
+    return pending(p) != 0;
+}
+
 void
 posixsiginit(Proc *p)
 {
@@ -23,25 +78,30 @@ posixsiginit(Proc *p)
 void
 posixsigfork(Proc *child, Proc *parent)
 {
+    qlock(&parent->debug);
     child->posixsig = parent->posixsig;
+    qunlock(&parent->debug);
     child->posixsig.pending = 0;
 }
 
+/* Called under Proc.debug at the existing exec commit point. */
 void
 posixsigexec(Proc *p)
 {
     P9Sigaction *a;
     int i;
 
-    /* Caught handlers refer to the old image.  Ignore survives exec.
-     * Mask and pending signals survive, as required by POSIX. */
     for(i = 0; i < P9_NSIG; i++){
         a = &p->posixsig.action[i];
         if(a->handler != P9_SIG_IGN)
             a->handler = P9_SIG_DFL;
         a->mask = 0;
         a->flags = 0;
+        if(ignored(a, i+1))
+            __atomic_fetch_and(&p->posixsig.pending,
+                ~P9_SIGBIT(i+1), __ATOMIC_RELEASE);
     }
+    p->posixsig.trampoline = 0;
 }
 
 long
@@ -62,19 +122,32 @@ sysp9sigaction(ulong *arg)
         if((act.flags & ~P9_SA_ALL) || act.handler == ~0ULL)
             error(Ebadarg);
         act.mask &= ~P9_SIGUNMASKABLE;
+        if(act.handler != P9_SIG_DFL && act.handler != P9_SIG_IGN){
+            if(act.flags & (P9_SA_SIGINFO | P9_SA_ONSTACK))
+                error("POSIX signal operation not supported");
+            if(arg[3] == 0)
+                error(Ebadarg);
+            validaddr(arg[3], 1, 0);
+        }
     }
 
-    /* Copy out before committing, including when the buffers alias. */
+    /* Validate/copy user memory outside Proc.debug.  Only this Proc
+     * changes its dispositions; external writers can only post. */
     if(arg[2] != 0){
         validaddr(arg[2], sizeof(old), 1);
+        qlock(&up->debug);
         old = s->action[sig-1];
+        qunlock(&up->debug);
         memmove((void*)arg[2], &old, sizeof(old));
     }
-
     if(arg[1] != 0){
+        qlock(&up->debug);
         s->action[sig-1] = act;
-        if(act.handler == P9_SIG_IGN)
-            s->pending &= ~P9_SIGBIT(sig);
+        if(act.handler != P9_SIG_DFL && act.handler != P9_SIG_IGN)
+            s->trampoline = arg[3];
+        if(ignored(&act, sig))
+            __atomic_fetch_and(&s->pending, ~P9_SIGBIT(sig), __ATOMIC_RELEASE);
+        qunlock(&up->debug);
     }
     return 0;
 }
@@ -83,7 +156,7 @@ long
 sysp9sigmask(ulong *arg)
 {
     Posixsig *s = &up->posixsig;
-    uint mask, old = s->blocked;
+    uint mask, old = __atomic_load_n(&s->blocked, __ATOMIC_ACQUIRE);
     uint next = old;
 
     if(arg[1] != 0){
@@ -104,14 +177,21 @@ sysp9sigmask(ulong *arg)
         }
         next &= ~P9_SIGUNMASKABLE;
     }
-
-    /* A NULL set is a query; how is then irrelevant. */
     if(arg[2] != 0){
         validaddr(arg[2], sizeof(old), 1);
         memmove((void*)arg[2], &old, sizeof(old));
     }
-    s->blocked = next;
+    posixsigrestore(up, next);
     return 0;
+}
+
+void
+posixsigrestore(Proc *p, uint mask)
+{
+    qlock(&p->debug);
+    __atomic_store_n(&p->posixsig.blocked, mask & ~P9_SIGUNMASKABLE,
+        __ATOMIC_RELEASE);
+    qunlock(&p->debug);
 }
 
 long
@@ -123,7 +203,96 @@ sysp9sigpending(ulong *arg)
     if(arg[0] == 0)
         error(Ebadarg);
     validaddr(arg[0], sizeof(mask), 1);
+    qlock(&up->debug);
     mask = s->pending & s->blocked;
+    qunlock(&up->debug);
     memmove((void*)arg[0], &mask, sizeof(mask));
     return 0;
+}
+
+/*
+ * Post only to a live, initialized userspace Proc.  Proc.debug pins its
+ * identity/resources against exit while checking permissions and posting.
+ * Native identities are strings; do not invent numeric uid or pgrp
+ * semantics.  Signal 0 is an existence/permission query.
+ */
+long
+sysp9kill(ulong *arg)
+{
+    Proc *p;
+    P9Sigaction *a;
+    ulong pid = arg[0], sig = arg[1];
+    char *err = nil;
+    int slot;
+
+    if(sig > P9_NSIG || sig == P9_SIGTHR)
+        error(Ebadarg);
+    if((long)pid <= 0 || jobcontrol(sig))
+        error("POSIX signal operation not supported");
+    slot = procindex(pid);
+    if(slot < 0)
+        error("POSIX no such process");
+
+    p = proctab(slot);
+    qlock(&p->debug);
+    if(p->pid != pid || p->kp || p->fgrp == nil || p->rgrp == nil ||
+       p->state == Dead || p->state == Moribund || p->state == Scheding ||
+       p->state == Broken)
+        err = "POSIX no such process";
+    else if(p != up && strcmp(p->user, up->user) != 0 && !iseve())
+        err = "POSIX signal permission denied";
+    else if(sig != 0 && (p->pid == 1 || p->state == Stopped))
+        err = "POSIX signal operation not supported";
+    else if(sig != 0){
+        a = &p->posixsig.action[sig-1];
+        if(!ignored(a, sig)){
+            __atomic_fetch_or(&p->posixsig.pending, P9_SIGBIT(sig),
+                __ATOMIC_RELEASE);
+            if(posixsigready(p))
+                procinterrupt(p);
+        }
+    }
+    qunlock(&p->debug);
+    if(err != nil)
+        error(err);
+    return 0;
+}
+
+/* Consume one deliverable signal and install the handler's temporary mask.
+ * Return the old mask to the machine-dependent signal frame. */
+int
+posixsigtake(Proc *p, P9Sigaction *a, uint *old, ulong *trampoline)
+{
+    Posixsig *s = &p->posixsig;
+    uint bits, next;
+    int sig = 0;
+
+    qlock(&p->debug);
+    while((bits = pending(p)) != 0){
+        if(bits & P9_SIGBIT(P9_SIGKILL))
+            sig = P9_SIGKILL;
+        else
+            for(sig = 1; (bits & P9_SIGBIT(sig)) == 0; sig++)
+                ;
+        *a = s->action[sig-1];
+        __atomic_fetch_and(&s->pending, ~P9_SIGBIT(sig), __ATOMIC_RELEASE);
+        if(ignored(a, sig)){
+            sig = 0;
+            continue;
+        }
+        *old = s->blocked;
+        *trampoline = s->trampoline;
+        if(a->handler != P9_SIG_DFL){
+            next = *old | a->mask;
+            if(!(a->flags & P9_SA_NODEFER))
+                next |= P9_SIGBIT(sig);
+            __atomic_store_n(&s->blocked, next & ~P9_SIGUNMASKABLE,
+                __ATOMIC_RELEASE);
+            if(a->flags & P9_SA_RESETHAND)
+                memset(&s->action[sig-1], 0, sizeof(*a));
+        }
+        break;
+    }
+    qunlock(&p->debug);
+    return sig;
 }

@@ -1095,6 +1095,10 @@ sysrendezvous(ulong *arg)
 	up->rendval = ~(uintptr)0;
 
 	lock(P9_LOCKPTR(up->rgrp));
+	if(posixsigready(up)){
+		unlock(P9_LOCKPTR(up->rgrp));
+		return ~0UL;
+	}
 	for(p = *l; p; p = p->rendhash) {
 		if(p->rendtag == tag) {
 			*l = p->rendhash;
