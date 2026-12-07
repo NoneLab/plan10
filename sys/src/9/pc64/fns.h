@@ -217,3 +217,4 @@ void p9_amd64_syscall(Ureg*);
 void *p9fpcontext(Ureg*);
 void p9fpreset(Ureg*);
 void p9sigdeliver(Ureg*);
+void p9sigdeliverwait(Ureg*, int);

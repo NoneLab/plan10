@@ -650,6 +650,7 @@ struct Palloc
 struct Waitq
 {
 	Waitmsg	w;
+	int	status;		/* POSIX view; native Waitmsg is unchanged */
 	Waitq	*next;
 };
 
@@ -760,6 +761,10 @@ struct Posixsig
     uint blocked;
     uint pending;
     ulong trampoline;	/* image-local lib10c return trampoline */
+    uint suspendmask;	/* mask to restore on sigsuspend return */
+    int suspended;	/* temporary mask belongs to sigsuspend */
+    int waitintr;	/* syscall sleep interrupted by a POSIX signal */
+    int termsig;	/* signal causing exit, zero for native exits */
 };
 
 struct Proc

@@ -71,3 +71,4 @@
 #define P9SIGPENDING	72
 #define P9KILL		73
 #define P9SIGRETURN	74
+#define P9SIGSUSPEND	75

@@ -183,7 +183,7 @@ main(void)
         WEXITSTATUS(status) == 0);
     CHECK(close(fds[0]) == 0);
 
-    /* Default termination. Structured WIFSIGNALED status is Phase 3.3. */
+    /* Default termination now carries an integer signal status. */
     child = fork();
     CHECK(child >= 0);
     if (child == 0) {
@@ -191,7 +191,8 @@ main(void)
         _exit(0);
     }
     CHECK(kill(child, SIGKILL) == 0);
-    CHECK(waitpid(-1, &status, 0) == child && status != 0);
+    CHECK(waitpid(-1, &status, 0) == child && WIFSIGNALED(status) &&
+        WTERMSIG(status) == SIGKILL);
 
     CHECK(sethandler(SIG_IGN, 0, 0) == 0);
     CHECK(raise(SIGUSR1) == 0 && calls == 8);

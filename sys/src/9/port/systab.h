@@ -69,6 +69,7 @@ Syscall sysp9sigaction;
 Syscall sysp9sigmask;
 Syscall sysp9sigpending;
 Syscall sysp9kill;
+Syscall sysp9sigsuspend;
 #ifdef PTE_NOEXEC
 Syscall sysp9sigreturn;
 #endif
@@ -149,6 +150,7 @@ Syscall *systab[]={
 	[P9SIGMASK]	sysp9sigmask,
 	[P9SIGPENDING]	sysp9sigpending,
 	[P9KILL]	sysp9kill,
+	[P9SIGSUSPEND]	sysp9sigsuspend,
 #ifdef PTE_NOEXEC
 	[P9SIGRETURN]	sysp9sigreturn,
 #endif
@@ -229,6 +231,7 @@ char *sysctab[]={
 	[P9SIGMASK]	"Sigmask",
 	[P9SIGPENDING]	"Sigpending",
 	[P9KILL]	"Kill",
+	[P9SIGSUSPEND]	"Sigsuspend",
 #ifdef PTE_NOEXEC
 	[P9SIGRETURN]	"Sigreturn",
 #endif

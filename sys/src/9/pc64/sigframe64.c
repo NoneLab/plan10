@@ -10,6 +10,7 @@
 #include "ureg.h"
 #include "fpcontext.h"
 #include "../port/error.h"
+#include "../../libc/9syscall/sys.h"
 
 typedef struct Sigframe Sigframe;
 struct Sigframe {
@@ -57,12 +58,13 @@ signalexit(int sig)
 {
     char msg[ERRMAX];
 
+    up->posixsig.termsig = sig;
     snprint(msg, sizeof(msg), "POSIX signal %d", sig);
     pexit(msg, 1);
 }
 
 void
-p9sigdeliver(Ureg *ur)
+p9sigdeliverwait(Ureg *ur, int restart)
 {
     Sigframe frame;
     P9Sigaction a;
@@ -94,6 +96,13 @@ p9sigdeliver(Ureg *ur)
 
     memset(&frame, 0, sizeof(frame));
     frame.regs = *ur;
+    /* Only wait-any is restartable today.  Its interrupted path has
+     * not consumed a record.  Re-enter the native int $0x40 instruction
+     * after the handler returns, not while kernel locks are held. */
+    if(restart && (a.flags & P9_SA_RESTART)){
+        frame.regs.ip -= 2;
+        frame.regs.ax = P9WAITANY;
+    }
     frame.mask = old;
     frame.magic = Sigmagic;
     memmove(frame.fp, p9fpcontext(ur), sizeof(frame.fp));
@@ -160,4 +169,10 @@ sysp9sigreturn(ulong *arg)
     memmove(fp, frame.fp, sizeof(frame.fp));
     *ur = *saved;
     return 0;
+}
+
+void
+p9sigdeliver(Ureg *ur)
+{
+    p9sigdeliverwait(ur, 0);
 }

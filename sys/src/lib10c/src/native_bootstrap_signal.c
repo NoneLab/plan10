@@ -80,3 +80,9 @@ HIDDEN(thrkill)(pid_t tid, int sig, void *tcb)
     return kill(getpid(), sig);
 }
 DEF_STRONG(thrkill);
+
+__dso_hidden int
+HIDDEN(sigsuspend)(const sigset_t *set)
+{
+    return (int)__lib10c_sysresult(P9_CALL(P9SIGSUSPEND, set, 0, 0, 0, 0));
+}

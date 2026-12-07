@@ -82,6 +82,9 @@ posixsigfork(Proc *child, Proc *parent)
     child->posixsig = parent->posixsig;
     qunlock(&parent->debug);
     child->posixsig.pending = 0;
+    child->posixsig.suspended = 0;
+    child->posixsig.waitintr = 0;
+    child->posixsig.termsig = 0;
 }
 
 /* Called under Proc.debug at the existing exec commit point. */
@@ -102,6 +105,8 @@ posixsigexec(Proc *p)
                 ~P9_SIGBIT(i+1), __ATOMIC_RELEASE);
     }
     p->posixsig.trampoline = 0;
+    p->posixsig.suspended = 0;
+    p->posixsig.waitintr = 0;
 }
 
 long
@@ -211,6 +216,76 @@ sysp9sigpending(ulong *arg)
 }
 
 /*
+ * The caller holds Proc.debug and pins the target.  Shared by kill,
+ * child exit and (later) timer producers; never enters the Note queue.
+ */
+void
+posixsigpost(Proc *p, int sig)
+{
+    if(ignored(&p->posixsig.action[sig-1], sig))
+        return;
+    __atomic_fetch_or(&p->posixsig.pending, P9_SIGBIT(sig), __ATOMIC_RELEASE);
+    if(posixsigready(p))
+        procinterrupt(p);
+}
+
+/* Called with the parent's debug lock held, at child exit.  Default
+ * SIGCHLD disposition still retains the native wait record. */
+int
+posixsigautoreap(Proc *p)
+{
+    P9Sigaction *a = &p->posixsig.action[P9_SIGCHLD-1];
+
+    return a->handler == P9_SIG_IGN || (a->flags & P9_SA_NOCLDWAIT) != 0;
+}
+
+static int
+suspendready(void *arg)
+{
+    return posixsigready(arg);
+}
+
+long
+sysp9sigsuspend(ulong *arg)
+{
+    Posixsig *s = &up->posixsig;
+    uint mask;
+
+    if(arg[0] == 0)
+        error(Ebadarg);
+    validaddr(arg[0], sizeof(mask), 0);
+    memmove(&mask, (void*)arg[0], sizeof(mask));
+
+    qlock(&up->debug);
+    s->suspendmask = s->blocked;
+    s->suspended = 1;
+    __atomic_store_n(&s->blocked, mask & ~P9_SIGUNMASKABLE,
+        __ATOMIC_RELEASE);
+    qunlock(&up->debug);
+
+    /*
+     * sleep checks posixsigready under the rendezvous lock, so a post
+     * between mask replacement and sleep cannot be lost.  Its EINTR
+     * unwinds to syscall return; the old mask is put in the signal frame.
+     */
+    for(;;)
+        sleep(&up->sleep, suspendready, up);
+}
+
+/* A native note can interrupt sigsuspend without a POSIX handler.
+ * Restore the old mask in that case before returning to userspace. */
+void
+posixsigendsuspend(Proc *p)
+{
+    Posixsig *s = &p->posixsig;
+
+    if(!s->suspended)
+        return;
+    posixsigrestore(p, s->suspendmask);
+    s->suspended = 0;
+}
+
+/*
  * Post only to a live, initialized userspace Proc.  Proc.debug pins its
  * identity/resources against exit while checking permissions and posting.
  * Native identities are strings; do not invent numeric uid or pgrp
@@ -220,7 +295,6 @@ long
 sysp9kill(ulong *arg)
 {
     Proc *p;
-    P9Sigaction *a;
     ulong pid = arg[0], sig = arg[1];
     char *err = nil;
     int slot;
@@ -243,15 +317,8 @@ sysp9kill(ulong *arg)
         err = "POSIX signal permission denied";
     else if(sig != 0 && (p->pid == 1 || p->state == Stopped))
         err = "POSIX signal operation not supported";
-    else if(sig != 0){
-        a = &p->posixsig.action[sig-1];
-        if(!ignored(a, sig)){
-            __atomic_fetch_or(&p->posixsig.pending, P9_SIGBIT(sig),
-                __ATOMIC_RELEASE);
-            if(posixsigready(p))
-                procinterrupt(p);
-        }
-    }
+    else if(sig != 0)
+        posixsigpost(p, sig);
     qunlock(&p->debug);
     if(err != nil)
         error(err);
@@ -280,10 +347,11 @@ posixsigtake(Proc *p, P9Sigaction *a, uint *old, ulong *trampoline)
             sig = 0;
             continue;
         }
-        *old = s->blocked;
+        *old = s->suspended ? s->suspendmask : s->blocked;
+        s->suspended = 0;
         *trampoline = s->trampoline;
         if(a->handler != P9_SIG_DFL){
-            next = *old | a->mask;
+            next = s->blocked | a->mask;
             if(!(a->flags & P9_SA_NODEFER))
                 next |= P9_SIGBIT(sig);
             __atomic_store_n(&s->blocked, next & ~P9_SIGUNMASKABLE,

@@ -6,11 +6,13 @@
 #include "../../sys/src/9/pc64/fns.h"
 #include <ureg.h>
 #include "../../sys/src/9/pc64/fpcontext.h"
+#include "../../sys/src/libc/9syscall/sys.h"
 
 static Proc p, child;
 static Mach mach;
 Mach *p9_amd64_current_mach = &mach;
 char Ebadarg[] = "bad arg in system call";
+char Eintr[] = "interrupted";
 static int wakes;
 static int privileged;
 const uchar p9_initialfp[P9_FXSAVE_BYTES] = {0x7f, 3, [24] = 0x80, [25] = 0x1f};
@@ -127,6 +129,17 @@ extern long sysp9sigmask(ulong*);
 extern long sysp9sigpending(ulong*);
 extern long sysp9kill(ulong*);
 extern long sysp9sigreturn(ulong*);
+extern long sysp9sigsuspend(ulong*);
+
+/* Exercise the already-pending path through the actual suspend syscall. */
+void
+sleep(Rendez *r, int (*ready)(void*), void *arg)
+{
+    USED(r);
+    if(!ready(arg))
+        __builtin_trap();
+    error(Eintr);
+}
 
 #define CHECK(x) do { if(!(x)) return __LINE__; } while(0)
 
@@ -272,6 +285,18 @@ main(void)
     CHECK(posixsigready(&child));
     CHECK(p.nnote == 2 && p.noteid == 42);
 
+    /* The default SIGCHLD disposition retains wait records. Explicit
+     * ignore and NOCLDWAIT opt in to auto-reaping. */
+    CHECK(!posixsigautoreap(&p));
+    p.posixsig.action[P9_SIGCHLD-1].handler = P9_SIG_IGN;
+    CHECK(posixsigautoreap(&p));
+    p.posixsig.action[P9_SIGCHLD-1] = (P9Sigaction){0x1234, 0, P9_SA_NOCLDWAIT};
+    CHECK(posixsigautoreap(&p));
+    p.posixsig.action[P9_SIGCHLD-1].flags = 0;
+    CHECK(!posixsigautoreap(&p));
+    posixsigpost(&p, P9_SIGCHLD);
+    CHECK(p.posixsig.pending & P9_SIGBIT(P9_SIGCHLD));
+
     /* Real machine-dependent delivery/return, with simulated user
      * stack and trap storage. No privileged instructions are executed. */
     {
@@ -334,6 +359,37 @@ main(void)
         CHECK(p.posixsig.blocked == beforemask);
         CHECK(strcmp(p.errstr, "previous") == 0 &&
             strcmp(p.syserrstr, "interrupted") == 0);
+
+        /* sigsuspend must use its temporary mask inside the handler,
+         * but restore the pre-suspend mask on sigreturn. */
+        p.posixsig.blocked = P9_SIGBIT(User1);
+        p.posixsig.pending = P9_SIGBIT(User1);
+        mask = P9_SIGBIT(2);
+        arg[0] = (ulong)&mask;
+        expected = Eintr;
+        CHECK(rejected(sysp9sigsuspend, arg));
+        CHECK(p.posixsig.suspended && p.posixsig.blocked == mask);
+        p9sigdeliver(ur);
+        CHECK(!p.posixsig.suspended);
+        CHECK(p.posixsig.blocked == (mask|P9_SIGBIT(User1)|P9_SIGBIT(User2)));
+        arg[0] = ur->dx;
+        CHECK(sysp9sigreturn(arg) == 0);
+        CHECK(p.posixsig.blocked == P9_SIGBIT(User1));
+
+        /* Native note interruption: restore even without a POSIX frame. */
+        p.posixsig.suspended = 1;
+        p.posixsig.suspendmask = P9_SIGBIT(User2);
+        posixsigendsuspend(&p);
+        CHECK(!p.posixsig.suspended && p.posixsig.blocked == P9_SIGBIT(User2));
+
+        /* Restart only a wait whose selected handler requests it. */
+        p.posixsig.action[User1-1].flags = P9_SA_RESTART;
+        p.posixsig.pending = P9_SIGBIT(User1);
+        ur->ax = (ulong)-1;
+        p9sigdeliverwait(ur, 1);
+        arg[0] = ur->dx;
+        CHECK(sysp9sigreturn(arg) == 0);
+        CHECK(ur->ip == saved.ip-2 && ur->ax == P9WAITANY);
     }
     return 0;
 }

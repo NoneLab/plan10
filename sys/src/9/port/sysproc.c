@@ -18,7 +18,6 @@ int	shargs(char*, int, char**);
 
 extern void checkpages(void);
 extern void checkpagerefs(void);
-extern ulong pwaitflags(Waitmsg*, int);
 
 long
 sysr1(ulong*)
@@ -854,57 +853,22 @@ sysawait(ulong *arg)
 	return i;
 }
 
-/*
- * Native wait-any extension. Return the child PID (not the size of a
- * formatted wait string), zero for a pending child in nonblocking mode.
- * Existing AWAIT remains unchanged.
- *
- * A normal lib10c _exit encodes a nonzero low byte in the native exit
- * string. Legacy/native error strings map to exit code 1. Termination
- * by a POSIX signal is not distinguishable until signal support lands.
- */
-static int
-p9waitstatus(Waitmsg *w)
-{
-	char *p;
-	uint code;
-
-	if(w->msg[0] == 0)
-		return 0;
-	p = strrchr(w->msg, ':');
-	if(p == nil || p[1] != ' ')
-		return 1<<8;
-	p += 2;
-	if(*p < '0' || *p > '9')
-		return 1<<8;
-	code = 0;
-	while(*p >= '0' && *p <= '9'){
-		code = code*10 + *p++ - '0';
-		if(code > 255)
-			return 1<<8;
-	}
-	if(*p != 0 || code == 0)
-		return 1<<8;
-	return code<<8;
-}
-
+/* POSIX wait-any reads the integer status stored with the native record. */
 long
 sysp9waitany(ulong *arg)
 {
-	Waitmsg w;
 	ulong pid;
-	int *status;
+	int status;
 
 	if(arg[1] > 1)
 		error(Ebadarg);
-	status = (int*)arg[0];
-	if(status != nil){
-		validaddr(arg[0], sizeof(*status), 1);
-		validalign(arg[0], sizeof(*status));
+	if(arg[0] != 0){
+		validaddr(arg[0], sizeof(status), 1);
+		validalign(arg[0], sizeof(status));
 	}
-	pid = pwaitflags(&w, arg[1] != 0);
-	if(pid != 0 && status != nil)
-		*status = p9waitstatus(&w);
+	pid = pwaitflags(nil, arg[1] != 0, &status);
+	if(pid != 0 && arg[0] != 0)
+		*(int*)arg[0] = status;
 	return pid;
 }
 

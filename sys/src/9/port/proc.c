@@ -836,6 +836,8 @@ sleep(Rendez *r, int (*f)(void*), void *arg)
 	}
 
 	if(up->notepending || posixsigready(up)) {
+		/* Only a POSIX interruption may trigger POSIX SA_RESTART. */
+		up->posixsig.waitintr = !up->notepending && posixsigready(up);
 		up->notepending = 0;
 		splx(s);
 		if(up->procctl == Proc_exitme && up->closingfgrp)
@@ -1080,6 +1082,30 @@ freebroken(void)
 	return n;
 }
 
+/*
+ * Preserve the native exit text.  lib10c _exit supplies a decimal byte;
+ * other native errors have no numeric ABI and map to exit status 1.
+ */
+static int
+waitstatus(char *msg, int sig)
+{
+	uint code;
+
+	if(sig != 0)
+		return sig;
+	if(msg == nil || *msg == 0)
+		return 0;
+	code = 0;
+	while(*msg >= '0' && *msg <= '9'){
+		code = code*10 + *msg++ - '0';
+		if(code > 255)
+			return 1<<8;
+	}
+	if(*msg != 0 || code == 0)
+		return 1<<8;
+	return code<<8;
+}
+
 void
 pexit(char *exitstr, int freemem)
 {
@@ -1147,6 +1173,7 @@ pexit(char *exitstr, int freemem)
 		poperror();
 
 		wq->w.pid = up->pid;
+		wq->status = waitstatus(exitstr, up->posixsig.termsig);
 		utime = up->time[TUser] + up->time[TCUser];
 		stime = up->time[TSys] + up->time[TCSys];
 		wq->w.time[TUser] = tk2ms(utime);
@@ -1157,11 +1184,12 @@ pexit(char *exitstr, int freemem)
 		else
 			wq->w.msg[0] = '\0';
 
+		/* Lock order: debug (identity/disposition), then exl (waitq).
+		 * Posting may schedule, so it must happen after exl is dropped. */
+		qlock(&p->debug);
 		lock(&p->exl);
-		/*
-		 * Check that parent is still alive.
-		 */
-		if(p->pid == up->parentpid && p->state != Broken) {
+		if(p->pid == up->parentpid && p->state != Broken &&
+		   p->fgrp != nil && p->rgrp != nil) {
 			p->nchild--;
 			p->time[TCUser] += utime;
 			p->time[TCSys] += stime;
@@ -1172,15 +1200,19 @@ pexit(char *exitstr, int freemem)
 			 * daemon processes from accumulating lots of wait
 			 * records.
 		 	 */
-			if(p->nwait < 128) {
+			if(p->nwait < 128 && !posixsigautoreap(p)) {
 				wq->next = p->waitq;
 				p->waitq = wq;
 				p->nwait++;
 				wq = nil;
-				wakeup(&p->waitr);
 			}
-		}
-		unlock(&p->exl);
+			unlock(&p->exl);
+			posixsigpost(p, P9_SIGCHLD);
+			/* Wake even when the last child was automatically reaped. */
+			wakeup(&p->waitr);
+		}else
+			unlock(&p->exl);
+		qunlock(&p->debug);
 		if(wq)
 			free(wq);
 	}
@@ -1235,12 +1267,13 @@ haswaitq(void *x)
 	Proc *p;
 
 	p = (Proc *)x;
-	return p->waitq != 0;
+	return p->waitq != nil || p->nchild == 0;
 }
 
-/* The legacy await path calls this with nohang == 0. */
+/* One wait queue serves both native and POSIX callers.  An empty
+ * queue after auto-reap is ECHILD, not a null record to dequeue. */
 ulong
-pwaitflags(Waitmsg *w, int nohang)
+pwaitflags(Waitmsg *w, int nohang, int *status)
 {
 	ulong cpid;
 	Waitq *wq;
@@ -1248,38 +1281,40 @@ pwaitflags(Waitmsg *w, int nohang)
 	if(!canqlock(&up->qwaitr))
 		error(Einuse);
 
-	if(waserror()) {
+	if(waserror()){
 		qunlock(&up->qwaitr);
 		nexterror();
 	}
 
-	lock(&up->exl);
-	/* Check ECHILD before the WNOHANG fast path. */
-	if(up->nchild == 0 && up->waitq == 0) {
+	for(;;){
+		lock(&up->exl);
+		wq = up->waitq;
+		if(wq != nil){
+			up->waitq = wq->next;
+			up->nwait--;
+			unlock(&up->exl);
+			break;
+		}
+		if(up->nchild == 0){
+			unlock(&up->exl);
+			error(Enochild);
+		}
 		unlock(&up->exl);
-		error(Enochild);
+		if(nohang){
+			qunlock(&up->qwaitr);
+			poperror();
+			return 0;
+		}
+		sleep(&up->waitr, haswaitq, up);
 	}
-	if(nohang && up->waitq == nil) {
-		unlock(&up->exl);
-		qunlock(&up->qwaitr);
-		poperror();
-		return 0;
-	}
-	unlock(&up->exl);
-
-	sleep(&up->waitr, haswaitq, up);
-
-	lock(&up->exl);
-	wq = up->waitq;
-	up->waitq = wq->next;
-	up->nwait--;
-	unlock(&up->exl);
 
 	qunlock(&up->qwaitr);
 	poperror();
 
-	if(w)
+	if(w != nil)
 		memmove(w, &wq->w, sizeof(Waitmsg));
+	if(status != nil)
+		*status = wq->status;
 	cpid = wq->w.pid;
 	free(wq);
 	return cpid;
@@ -1288,7 +1323,7 @@ pwaitflags(Waitmsg *w, int nohang)
 ulong
 pwait(Waitmsg *w)
 {
-	return pwaitflags(w, 0);
+	return pwaitflags(w, 0, nil);
 }
 
 Proc*

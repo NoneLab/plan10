@@ -260,3 +260,21 @@ include $(BUILD_USER_EXECUTABLE)
 
 .PHONY: posix-delivery-build
 posix-delivery-build: $(LOCAL_BUILT_MODULE)
+
+# POSIX child notification, suspend and wait regression (Phase 3.3).
+include $(CLEAR_VARS)
+LOCAL_MODULE := posix-sigwait
+LOCAL_TARGET := userspace
+LOCAL_SRC_FILES := lib10c_posix_sigwait.c
+LOCAL_OBJ_DIR := $(BUILD_DIR)/obj/posix-sigwait
+LOCAL_CFLAGS := $(BOOT64_USER_CFLAGS) -nostdlibinc
+LOCAL_CRT := crt0-lib10c-amd64
+LOCAL_SYSTEM_STATIC_LIBRARIES := lib10c
+ifeq ($(POSIX_SIGWAIT_TEST),1)
+LOCAL_INSTALL_IMAGE := kfs
+LOCAL_INSTALL_PATH := /bin
+endif
+include $(BUILD_USER_EXECUTABLE)
+
+.PHONY: posix-sigwait-build
+posix-sigwait-build: $(LOCAL_BUILT_MODULE)
