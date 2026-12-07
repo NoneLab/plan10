@@ -36,6 +36,7 @@
 #define P9_TIMERPTR(p)      (p)
 #endif
 
+typedef struct Alarm	Alarm;
 typedef struct Alarms	Alarms;
 typedef struct Block	Block;
 typedef struct Chan	Chan;
@@ -178,10 +179,19 @@ struct RWlock
 	int	writer;		/* number of writers */
 };
 
+/* One queue entry per alarm kind. A nil owner means not armed. */
+struct Alarm
+{
+	Alarm	*next;
+	Proc	*owner;
+	ulong	when;
+	int	sig;		/* zero for a native alarm note */
+};
+
 struct Alarms
 {
 	P9_EMBED_QLOCK;
-	Proc	*head;
+	Alarm	*head;
 };
 
 struct Sargs
@@ -835,8 +845,8 @@ struct Proc
 	Rendez	sleep;		/* place for syssleep/debug */
 	int	notepending;	/* note issued but not acted on */
 	int	kp;		/* true if a kernel process */
-	Proc	*palarm;	/* Next alarm time */
-	ulong	alarm;		/* Time of call */
+	Alarm	alarm;		/* native alarm note */
+	Alarm	posixalarm;	/* independent POSIX SIGALRM */
 	int	newtlb;		/* Pager has changed my pte's, I must flush */
 	int	noswap;		/* process is not swappable */
 

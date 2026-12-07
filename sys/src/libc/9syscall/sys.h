@@ -72,3 +72,4 @@
 #define P9KILL		73
 #define P9SIGRETURN	74
 #define P9SIGSUSPEND	75
+#define P9ALARM		76

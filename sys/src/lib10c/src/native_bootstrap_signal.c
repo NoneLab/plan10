@@ -86,3 +86,14 @@ HIDDEN(sigsuspend)(const sigset_t *set)
 {
     return (int)__lib10c_sysresult(P9_CALL(P9SIGSUSPEND, set, 0, 0, 0, 0));
 }
+
+/* POSIX seconds; the native ALARM syscall still uses milliseconds. */
+_Static_assert(SIGALRM == P9_SIGALRM, "SIGALRM number");
+
+unsigned int
+HIDDEN(alarm)(unsigned int seconds)
+{
+    return (unsigned int)__lib10c_sysresult(
+        P9_CALL(P9ALARM, seconds, 0, 0, 0, 0));
+}
+DEF_WEAK(alarm);

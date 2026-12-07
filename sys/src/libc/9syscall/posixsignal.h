@@ -9,6 +9,7 @@
 enum {
     P9_NSIG = 32,
     P9_SIGKILL = 9,
+    P9_SIGALRM = 14,
     P9_SIGURG = 16,
     P9_SIGSTOP = 17,
     P9_SIGTSTP = 18,

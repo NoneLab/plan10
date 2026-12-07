@@ -637,6 +637,7 @@ newproc(void)
 	p->nchild = 0;
 	p->posixumask = 022;
 	posixsiginit(p);
+	alarminit(p);
 	p->nwait = 0;
 	p->waitq = 0;
 	p->parent = 0;
@@ -1122,7 +1123,7 @@ pexit(char *exitstr, int freemem)
 
 	if(up->syscalltrace)
 		free(up->syscalltrace);
-	up->alarm = 0;
+	alarmcancel(up);
 	if (up->tt)
 		timerdel(P9_TIMERPTR(up));
 	pt = proctrace;

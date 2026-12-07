@@ -246,6 +246,8 @@ int		pprint(char*, ...);
 int		preempted(void);
 void		prflush(void);
 void		printinit(void);
+void		alarminit(Proc*);
+void		alarmcancel(Proc*);
 ulong		procalarm(ulong);
 void		procctl(Proc*);
 void		procdump(void);

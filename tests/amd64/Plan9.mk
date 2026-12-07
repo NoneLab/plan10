@@ -278,3 +278,33 @@ include $(BUILD_USER_EXECUTABLE)
 
 .PHONY: posix-sigwait-build
 posix-sigwait-build: $(LOCAL_BUILT_MODULE)
+
+# POSIX alarm regression (Phase 3.4).
+include $(CLEAR_VARS)
+LOCAL_MODULE := posix-alarm
+LOCAL_TARGET := userspace
+LOCAL_SRC_FILES := lib10c_posix_alarm.c
+LOCAL_OBJ_DIR := $(BUILD_DIR)/obj/posix-alarm
+LOCAL_CFLAGS := $(BOOT64_USER_CFLAGS) -nostdlibinc
+LOCAL_CRT := crt0-lib10c-amd64
+LOCAL_SYSTEM_STATIC_LIBRARIES := lib10c
+ifeq ($(POSIX_ALARM_TEST),1)
+LOCAL_INSTALL_IMAGE := kfs
+LOCAL_INSTALL_PATH := /bin
+endif
+include $(BUILD_USER_EXECUTABLE)
+
+.PHONY: posix-alarm-build
+posix-alarm-build: $(LOCAL_BUILT_MODULE)
+
+# The harness includes alarm.c to drive its private worker deterministically.
+$(BUILD_DIR)/tests/alarm-host: tests/amd64/alarm_host.c sys/src/9/port/alarm.c sys/src/9/port/portdat.h sys/src/libc/9syscall/posixsignal.h
+	@mkdir -p "$(dir $@)"
+	$(CLANG) $(HOST_TEST_FLAGS) tests/amd64/alarm_host.c -o "$@"
+
+.PHONY: alarm-check
+alarm-check: $(BUILD_DIR)/tests/alarm-host
+	$(BUILD_DIR)/tests/alarm-host
+	@echo "Native/POSIX alarm queue host test: PASS"
+
+check: alarm-check
