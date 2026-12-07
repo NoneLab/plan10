@@ -8,6 +8,8 @@
  */
 enum {
     P9_NSIG = 32,
+    P9_SIGINT = 2,
+    P9_SIGQUIT = 3,
     P9_SIGKILL = 9,
     P9_SIGALRM = 14,
     P9_SIGURG = 16,
@@ -28,6 +30,9 @@ enum {
     P9_SIG_BLOCK = 1,
     P9_SIG_UNBLOCK = 2,
     P9_SIG_SETMASK = 3,
+
+    P9_WNOHANG = 1,
+    P9_WUNTRACED = 2,
 
     P9_SA_ONSTACK = 0x01,
     P9_SA_RESTART = 0x02,

@@ -9,6 +9,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "native_syscall.h"
+#include "../../libc/9syscall/posixtty.h"
 
 /* Plan 9 stat wire format (little endian): size[2], type[2], dev[4],
  * qid[13], mode[4], atime[4], mtime[4], length[8], four counted strings.
@@ -74,7 +75,8 @@ native_stat(int op, unsigned long key, unsigned char *buf, size_t cap)
 static int
 native_console(const unsigned char *buf)
 {
-    return le16(buf + 2) == 'c' && le64(buf + 13) == 2;
+    return le16(buf + 2) == 'c' &&
+        (le64(buf + 13) == P9_CONS_QID || le64(buf + 13) == P9_TTY_QID);
 }
 
 static int

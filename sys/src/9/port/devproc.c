@@ -1371,6 +1371,7 @@ procctlreq(Proc *p, char *va, int n)
 			unbreak(p);
 			break;
 		case Stopped:
+			p->posixstopped = 0;
 			p->procctl = Proc_exitme;
 			postnote(p, 0, "sys: killed", NExit);
 			ready(p);
@@ -1415,11 +1416,13 @@ procctlreq(Proc *p, char *va, int n)
 	case CMstart:
 		if(p->state != Stopped)
 			error(Ebadctl);
+		p->posixstopped = 0;
 		ready(p);
 		break;
 	case CMstartstop:
 		if(p->state != Stopped)
 			error(Ebadctl);
+		p->posixstopped = 0;
 		p->procctl = Proc_traceme;
 		ready(p);
 		procstopwait(p, Proc_traceme);
@@ -1427,6 +1430,7 @@ procctlreq(Proc *p, char *va, int n)
 	case CMstartsyscall:
 		if(p->state != Stopped)
 			error(Ebadctl);
+		p->posixstopped = 0;
 		p->procctl = Proc_tracesyscall;
 		ready(p);
 		procstopwait(p, Proc_tracesyscall);

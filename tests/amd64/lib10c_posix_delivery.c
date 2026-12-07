@@ -108,7 +108,6 @@ main(void)
     CHECK(kill(pid, 0) == 0);
     CHECK(kill(0x7fffffff, 0) == -1 && errno == ESRCH);
     CHECK(kill(pid, -1) == -1 && errno == EINVAL);
-    CHECK(kill(pid, SIGSTOP) == -1 && errno == ENOTSUP);
     CHECK(sethandler(handler, SA_SIGINFO, 0) == -1 && errno == ENOTSUP);
     CHECK(sethandler(handler, 0, sigmask(SIGUSR2)) == 0);
 

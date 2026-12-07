@@ -5,6 +5,7 @@
 #include	"fns.h"
 #include	"../port/error.h"
 #include	"pool.h"
+#include "../../libc/9syscall/posixtty.h"
 
 #include	<authsrv.h>
 
@@ -141,11 +142,13 @@ kmesgputs(char *str, int n)
  *   interspersed with other messages.
  */
 static void
-putstrn0(char *str, int n, int usewrite)
+putstrn0(char *str, int n, int usewrite, int translate)
 {
-	int m;
+	int m, native = translate < 0;
 	char *t;
 
+	if(native)
+		translate = !kbd.raw;
 	if(!islo())
 		usewrite = 0;
 
@@ -172,13 +175,19 @@ putstrn0(char *str, int n, int usewrite)
 		screenputs(str, n);
 
 	if(serialoq == nil){
+#ifdef P9_NATIVE_EXEC64
+		if(!native && !translate){
+			p9_amd64_uartputsraw(str, n);
+			return;
+		}
+#endif
 		uartputs(str, n);
 		return;
 	}
 
 	while(n > 0) {
 		t = memchr(str, '\n', n);
-		if(t && !kbd.raw) {
+		if(t && translate) {
 			m = t-str;
 			if(usewrite){
 				qwrite(serialoq, str, m);
@@ -200,9 +209,26 @@ putstrn0(char *str, int n, int usewrite)
 }
 
 void
+consposixput(char *str, int n, int usewrite, int translate)
+{
+    putstrn0(str, n, usewrite, translate);
+}
+
+int
+consposixdrain(void)
+{
+    prflush();
+#ifdef P9_NATIVE_EXEC64
+    return p9_amd64_uartdrain();
+#else
+    return !consactive();
+#endif
+}
+
+void
 putstrn(char *str, int n)
 {
-	putstrn0(str, n, 0);
+	putstrn0(str, n, 0, -1);
 }
 
 int noprint;
@@ -437,6 +463,8 @@ echo(char *buf, int n)
 
 	if(n == 0)
 		return;
+	if(posixttyinput(buf, n))
+		return;
 
 	e = buf+n;
 	for(p = buf; p < e; p++){
@@ -528,7 +556,7 @@ kbdcr2nl(Queue*, int ch)
 	char *next;
 
 	ilock(&kbd.lockputc);		/* just a mutex */
-	if(ch == '\r' && !kbd.raw)
+	if(ch == '\r' && !kbd.raw && !posixttyactive())
 		ch = '\n';
 	next = kbd.iw+1;
 	if(next >= kbd.ie)
@@ -620,7 +648,10 @@ enum{
 	Quser,
 	Qzero,
 	Qconfig,
+	Qtty,
 };
+
+_Static_assert((int)Qtty == P9_TTY_QID && (int)Qcons == P9_CONS_QID, "terminal qids");
 
 enum
 {
@@ -652,6 +683,7 @@ static Dirtab consdir[]={
 	"user",		{Quser},	0,		0666,
 	"zero",		{Qzero},	0,		0444,
 	"config",	{Qconfig},	0,		0444,
+	"tty",		{Qtty},		0,		0660,
 };
 
 int
@@ -719,6 +751,14 @@ consopen(Chan *c, int omode)
 	c->aux = nil;
 	c = devopen(c, omode, consdir, nelem(consdir), devgen);
 	switch((ulong)c->qid.path){
+	case Qtty:
+		if(waserror()){
+			c->flag &= ~COPEN;
+			nexterror();
+		}
+		posixttyopen(&kbd.raw);
+		poperror();
+		break;
 	case Qconsctl:
 		incref(&kbd.ctl);
 		break;
@@ -747,6 +787,11 @@ static void
 consclose(Chan *c)
 {
 	switch((ulong)c->qid.path){
+	case Qtty:
+		if(c->flag & COPEN)
+			posixttyclose();
+		break;
+
 	/* last close of control file turns off raw */
 	case Qconsctl:
 		if(c->flag&COPEN){
@@ -783,7 +828,10 @@ consread(Chan *c, void *buf, long n, vlong off)
 	case Qdir:
 		return devdirread(c, buf, n, consdir, nelem(consdir), devgen);
 
+	case Qtty:
 	case Qcons:
+		if(posixttyactive() && !up->kp)
+			return posixttyread(buf, n);
 		qlock(P9_QLPTR(&kbd));
 		if(waserror()) {
 			qunlock(P9_QLPTR(&kbd));
@@ -1003,7 +1051,7 @@ conswrite(Chan *c, void *va, long n, vlong off)
 	long l, bp;
 	char *a;
 	Mach *mp;
-	int id, fd;
+	int id, fd, translate;
 	Chan *swc;
 	ulong offset;
 	Cmdbuf *cb;
@@ -1013,7 +1061,9 @@ conswrite(Chan *c, void *va, long n, vlong off)
 	offset = off;
 
 	switch((ulong)c->qid.path){
+	case Qtty:
 	case Qcons:
+		translate = posixttyactive() && !up->kp ? posixttyoutput() : -1;
 		/*
 		 * Can't page fault in putstrn, so copy the data locally.
 		 */
@@ -1023,7 +1073,7 @@ conswrite(Chan *c, void *va, long n, vlong off)
 			if(bp > sizeof buf)
 				bp = sizeof buf;
 			memmove(buf, a, bp);
-			putstrn0(buf, bp, 1);
+			putstrn0(buf, bp, 1, translate);
 			a += bp;
 			l -= bp;
 		}
@@ -1036,12 +1086,12 @@ conswrite(Chan *c, void *va, long n, vlong off)
 		buf[n] = 0;
 		for(a = buf; a;){
 			if(strncmp(a, "rawon", 5) == 0){
-				kbd.raw = 1;
+				posixttyraw(&kbd.raw, 1);
 				/* clumsy hack - wake up reader */
 				ch = 0;
 				qwrite(kbdq, &ch, 1);			
 			} else if(strncmp(a, "rawoff", 6) == 0){
-				kbd.raw = 0;
+				posixttyraw(&kbd.raw, 0);
 			} else if(strncmp(a, "ctlpon", 6) == 0){
 				kbd.ctlpoff = 0;
 			} else if(strncmp(a, "ctlpoff", 7) == 0){

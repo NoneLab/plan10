@@ -774,6 +774,7 @@ struct Posixsig
     ulong trampoline;	/* image-local lib10c return trampoline */
     uint suspendmask;	/* mask to restore on sigsuspend return */
     int suspended;	/* temporary mask belongs to sigsuspend */
+    int jobrestart;	/* terminal gate interrupted before I/O */
     int waitintr;	/* syscall sleep interrupted by a POSIX signal */
     int termsig;	/* signal causing exit, zero for native exits */
 };
@@ -816,6 +817,11 @@ struct Proc
 
 	ulong	parentpid;
 	uint	posixumask;		/* applied only by POSIX creation wrappers */
+	ulong	posixpgid;		/* POSIX job group, not Pgrp or noteid */
+	int	posixstopped;		/* signal stop, distinct from debugger stop */
+	int	posixstopstatus;	/* unreported stop, protected by parent exl */
+	int	posixnstop;		/* stopped-child records, protected by exl */
+	int	posixexeced;		/* child has committed exec, under debug */
 	Posixsig posixsig;		/* independent of native Note state */
 	ulong	time[6];	/* User, Sys, Real; child U, S, R */
 	uvlong	posixchildtime[2];	/* consumed Waitq records, exl */

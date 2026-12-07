@@ -68,6 +68,13 @@ kill(pid_t pid, int sig)
 }
 DEF_STRONG(kill);
 
+int
+killpg(pid_t pgid, int sig)
+{
+    return (int)__lib10c_sysresult(P9_CALL(P9KILLPG, pgid, sig, 0, 0, 0));
+}
+DEF_WEAK(killpg);
+
 /* OpenBSD raise() uses thrkill(0, sig, NULL) for the calling thread.
  * The current runtime is single-threaded; other targets are unsupported. */
 __dso_hidden int

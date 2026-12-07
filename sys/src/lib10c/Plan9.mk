@@ -443,6 +443,7 @@ LOCAL_SRC_FILES += \
     src/native_runtime.c \
     src/native_identity.c \
     src/native_resource.c \
+    src/native_tty.c \
     amd64/context.S \
     ../libc/amd64/syscall.S
 

@@ -10,6 +10,7 @@
 
 static Proc p, child;
 static Mach mach;
+Conf conf;
 Mach *p9_amd64_current_mach = &mach;
 char Ebadarg[] = "bad arg in system call";
 char Eintr[] = "interrupted";
@@ -97,6 +98,36 @@ proctab(int i)
 }
 
 void
+posixttygroupchanged(void)
+{
+}
+
+void
+ready(Proc *target)
+{
+    target->state = Ready;
+}
+
+int
+splhi(void)
+{
+    return 0;
+}
+
+void
+procctl(Proc *target)
+{
+    USED(target);
+    __builtin_trap();
+}
+
+void
+posixjobstop(void)
+{
+    __builtin_trap(); /* scheduling is covered only in the guest test */
+}
+
+void
 procinterrupt(Proc *target)
 {
     USED(target);
@@ -128,6 +159,8 @@ extern long sysp9sigaction(ulong*);
 extern long sysp9sigmask(ulong*);
 extern long sysp9sigpending(ulong*);
 extern long sysp9kill(ulong*);
+extern long sysp9getpgid(ulong*);
+extern long sysp9setpgid(ulong*);
 extern long sysp9sigreturn(ulong*);
 extern long sysp9sigsuspend(ulong*);
 
@@ -278,12 +311,46 @@ main(void)
     arg[1] = P9_SIGCHLD;
     CHECK(sysp9kill(arg) == 0 && child.posixsig.pending == 0);
     arg[1] = P9_SIGSTOP;
-    expected = "POSIX signal operation not supported";
-    CHECK(rejected(sysp9kill, arg));
+    CHECK(sysp9kill(arg) == 0);
+    {
+        P9Sigaction selected;
+        ulong trampoline;
+        uint before;
+        CHECK(posixsigtake(&child, &selected, &before, &trampoline) == P9_SIGSTOP);
+        CHECK(child.posixstopped == P9_SIGSTOP);
+        child.state = Stopped;
+        child.posixsig.action[P9_SIGCONT-1].handler = P9_SIG_IGN;
+        arg[1] = P9_SIGCONT;
+        CHECK(sysp9kill(arg) == 0);
+        CHECK(child.state == Ready && child.posixstopped == 0);
+    }
     arg[1] = User2;
-    CHECK(sysp9kill(arg) == 0 && wakes == 1);
+    CHECK(sysp9kill(arg) == 0 && wakes == 2);
     CHECK(posixsigready(&child));
     CHECK(p.nnote == 2 && p.noteid == 42);
+
+    /* Group membership is independent of the native Note group. */
+    conf.nproc = 2;
+    child.parentpid = p.pid;
+    posixgroupinit(&p);
+    posixgroupfork(&child, &p);
+    arg[0] = child.pid;
+    CHECK(sysp9getpgid(arg) == p.pid);
+    arg[1] = 0;
+    CHECK(sysp9setpgid(arg) == 0);
+    CHECK(sysp9getpgid(arg) == child.pid);
+    CHECK(p.noteid == 42);
+    arg[0] = -child.pid;
+    arg[1] = User2;
+    CHECK(sysp9kill(arg) == 0);
+    CHECK(child.posixsig.pending & P9_SIGBIT(User2));
+    child.posixexeced = 1;
+    arg[0] = child.pid;
+    arg[1] = p.pid;
+    expected = "POSIX child already execed";
+    CHECK(rejected(sysp9setpgid, arg));
+    posixgroupexit(&child);
+    CHECK(!posixgroupalive(child.pid));
 
     /* The default SIGCHLD disposition retains wait records. Explicit
      * ignore and NOCLDWAIT opt in to auto-reaping. */
@@ -386,6 +453,7 @@ main(void)
         p.posixsig.action[User1-1].flags = P9_SA_RESTART;
         p.posixsig.pending = P9_SIGBIT(User1);
         ur->ax = (ulong)-1;
+        p.scallnr = P9WAITANY;
         p9sigdeliverwait(ur, 1);
         arg[0] = ur->dx;
         CHECK(sysp9sigreturn(arg) == 0);

@@ -232,9 +232,9 @@ include $(BUILD_USER_EXECUTABLE)
 .PHONY: posix-signal-build
 posix-signal-build: $(LOCAL_BUILT_MODULE)
 
-$(BUILD_DIR)/tests/posixsignal-host: tests/amd64/posixsignal_host.c sys/src/9/port/posixsignal.c sys/src/9/pc64/sigframe64.c sys/src/9/port/portdat.h sys/src/libc/9syscall/posixsignal.h sys/src/9/pc64/fpcontext.h
+$(BUILD_DIR)/tests/posixsignal-host: tests/amd64/posixsignal_host.c sys/src/9/port/posixgroup.c sys/src/9/port/posixsignal.c sys/src/9/pc64/sigframe64.c sys/src/9/port/portdat.h sys/src/libc/9syscall/posixsignal.h sys/src/9/pc64/fpcontext.h
 	@mkdir -p "$(dir $@)"
-	$(CLANG) $(HOST_TEST_FLAGS) tests/amd64/posixsignal_host.c sys/src/9/port/posixsignal.c sys/src/9/pc64/sigframe64.c -o "$@"
+	$(CLANG) $(HOST_TEST_FLAGS) tests/amd64/posixsignal_host.c sys/src/9/port/posixgroup.c sys/src/9/port/posixsignal.c sys/src/9/pc64/sigframe64.c -o "$@"
 
 .PHONY: posixsignal-check
 posixsignal-check: $(BUILD_DIR)/tests/posixsignal-host
@@ -361,3 +361,68 @@ posixresource-check: $(BUILD_DIR)/tests/posixresource-host
 	@echo "POSIX resource host test: PASS"
 
 check: posixidentity-check posixresource-check
+
+# POSIX process group regression (Phase 5.1).
+include $(CLEAR_VARS)
+LOCAL_MODULE := posix-group
+LOCAL_TARGET := userspace
+LOCAL_SRC_FILES := lib10c_posix_group.c
+LOCAL_OBJ_DIR := $(BUILD_DIR)/obj/posix-group
+LOCAL_CFLAGS := $(BOOT64_USER_CFLAGS) -nostdlibinc
+LOCAL_CRT := crt0-lib10c-amd64
+LOCAL_SYSTEM_STATIC_LIBRARIES := lib10c
+ifeq ($(POSIX_GROUP_TEST),1)
+LOCAL_INSTALL_IMAGE := kfs
+LOCAL_INSTALL_PATH := /bin
+endif
+include $(BUILD_USER_EXECUTABLE)
+
+.PHONY: posix-group-build
+posix-group-build: $(LOCAL_BUILT_MODULE)
+
+# POSIX stopped-child and continuation regression.
+include $(CLEAR_VARS)
+LOCAL_MODULE := posix-job
+LOCAL_TARGET := userspace
+LOCAL_SRC_FILES := lib10c_posix_job.c
+LOCAL_OBJ_DIR := $(BUILD_DIR)/obj/posix-job
+LOCAL_CFLAGS := $(BOOT64_USER_CFLAGS) -nostdlibinc
+LOCAL_CRT := crt0-lib10c-amd64
+LOCAL_SYSTEM_STATIC_LIBRARIES := lib10c
+ifeq ($(POSIX_JOB_TEST),1)
+LOCAL_INSTALL_IMAGE := kfs
+LOCAL_INSTALL_PATH := /bin
+endif
+include $(BUILD_USER_EXECUTABLE)
+
+.PHONY: posix-job-build
+posix-job-build: $(LOCAL_BUILT_MODULE)
+
+# POSIX local terminal and foreground group regression.
+include $(CLEAR_VARS)
+LOCAL_MODULE := posix-tty
+LOCAL_TARGET := userspace
+LOCAL_SRC_FILES := lib10c_posix_tty.c
+LOCAL_OBJ_DIR := $(BUILD_DIR)/obj/posix-tty
+LOCAL_CFLAGS := $(BOOT64_USER_CFLAGS) -nostdlibinc
+LOCAL_CRT := crt0-lib10c-amd64
+LOCAL_SYSTEM_STATIC_LIBRARIES := lib10c
+ifeq ($(POSIX_TTY_TEST),1)
+LOCAL_INSTALL_IMAGE := kfs
+LOCAL_INSTALL_PATH := /bin
+endif
+include $(BUILD_USER_EXECUTABLE)
+
+.PHONY: posix-tty-build
+posix-tty-build: $(LOCAL_BUILT_MODULE)
+
+$(BUILD_DIR)/tests/posixtty-host: tests/amd64/posixtty_host.c sys/src/9/port/posixtty.c sys/src/libc/9syscall/posixtty.h sys/src/9/port/portdat.h
+	@mkdir -p "$(dir $@)"
+	$(CLANG) $(HOST_TEST_FLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections "$<" -o "$@"
+
+.PHONY: posixtty-check
+posixtty-check: $(BUILD_DIR)/tests/posixtty-host
+	$(BUILD_DIR)/tests/posixtty-host
+	@echo "POSIX terminal line discipline host test: PASS"
+
+check: posixtty-check

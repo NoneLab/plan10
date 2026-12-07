@@ -9,7 +9,7 @@ PORT_KERNEL_SOURCES := \
     alarm.c alloc.c allocb.c auth.c \
     cache.c chan.c dev.c edf.c \
     fault.c latin1.c page.c parse.c \
-    pgrp.c portclock.c posixresource.c posixsignal.c print.c proc.c \
+    pgrp.c portclock.c posixgroup.c posixresource.c posixsignal.c posixtty.c print.c proc.c \
     qio.c qlock.c rdb.c rebootcmd.c \
     segment.c swap.c sysfile.c sysproc.c vm.c vmmap.c vmobject.c vmpager.c \
     taslock.c tod.c watermarks.c xalloc.c \

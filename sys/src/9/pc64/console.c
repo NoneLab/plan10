@@ -98,6 +98,25 @@ p9_amd64_consoleinputinit(void)
     addclock0link(p9_amd64_serialrxpoll, 1);
 }
 
+/* POSIX console writes can opt out of the native LF-to-CRLF mapping. */
+void
+p9_amd64_uartputsraw(char *s, int n)
+{
+    while(n-- > 0)
+        serialputc((uchar)*s++);
+}
+
+int
+p9_amd64_uartdrain(void)
+{
+    int i;
+
+    for(i = 0; i < 1000000; i++)
+        if(inb(COM1 + REG_LSR) & 0x40)
+            return 1;
+    return 0;
+}
+
 /* Polling debugger input; used by the original Plan 9 /port/rdb code. */
 int
 uartgetc(void)

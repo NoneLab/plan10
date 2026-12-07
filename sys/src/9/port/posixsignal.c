@@ -17,6 +17,7 @@ static int
 defaultignore(int sig)
 {
     switch(sig){
+    case P9_SIGCONT:
     case P9_SIGURG:
     case P9_SIGCHLD:
     case P9_SIGIO:
@@ -27,18 +28,11 @@ defaultignore(int sig)
     return 0;
 }
 
-static int
-jobcontrol(int sig)
+int
+posixstopsig(int sig)
 {
-    switch(sig){
-    case P9_SIGSTOP:
-    case P9_SIGTSTP:
-    case P9_SIGCONT:
-    case P9_SIGTTIN:
-    case P9_SIGTTOU:
-        return 1;
-    }
-    return 0;
+    return sig == P9_SIGSTOP || sig == P9_SIGTSTP ||
+        sig == P9_SIGTTIN || sig == P9_SIGTTOU;
 }
 
 static int
@@ -84,6 +78,7 @@ posixsigfork(Proc *child, Proc *parent)
     child->posixsig.pending = 0;
     child->posixsig.suspended = 0;
     child->posixsig.waitintr = 0;
+    child->posixsig.jobrestart = 0;
     child->posixsig.termsig = 0;
 }
 
@@ -107,6 +102,7 @@ posixsigexec(Proc *p)
     p->posixsig.trampoline = 0;
     p->posixsig.suspended = 0;
     p->posixsig.waitintr = 0;
+    p->posixsig.jobrestart = 0;
 }
 
 long
@@ -222,6 +218,22 @@ sysp9sigpending(ulong *arg)
 void
 posixsigpost(Proc *p, int sig)
 {
+    uint stopmask = P9_SIGBIT(P9_SIGSTOP) | P9_SIGBIT(P9_SIGTSTP) |
+        P9_SIGBIT(P9_SIGTTIN) | P9_SIGBIT(P9_SIGTTOU);
+
+    if(sig == P9_SIGCONT)
+        __atomic_fetch_and(&p->posixsig.pending, ~stopmask, __ATOMIC_RELEASE);
+    else if(posixstopsig(sig))
+        __atomic_fetch_and(&p->posixsig.pending, ~P9_SIGBIT(P9_SIGCONT),
+            __ATOMIC_RELEASE);
+
+    /* Resume only a POSIX job stop, never a debugger stop.
+     * CONT resumes even when blocked or ignored; KILL must also wake it. */
+    if((sig == P9_SIGCONT || sig == P9_SIGKILL) && p->posixstopped){
+        p->posixstopped = 0;
+        if(p->state == Stopped)
+            ready(p);
+    }
     if(ignored(&p->posixsig.action[sig-1], sig))
         return;
     __atomic_fetch_or(&p->posixsig.pending, P9_SIGBIT(sig), __ATOMIC_RELEASE);
@@ -285,44 +297,61 @@ posixsigendsuspend(Proc *p)
     s->suspended = 0;
 }
 
-/*
- * Post only to a live, initialized userspace Proc.  Proc.debug pins its
- * identity/resources against exit while checking permissions and posting.
- * Native identities are strings; do not invent numeric uid or pgrp
- * semantics.  Signal 0 is an existence/permission query.
- */
+/* Caller holds Proc.debug, which pins the target against teardown. */
+char*
+posixkillproc(Proc *p, ulong pid, int sig)
+{
+    if(p->pid != pid || p->kp || p->fgrp == nil || p->rgrp == nil ||
+       p->state == Dead || p->state == Moribund || p->state == Scheding ||
+       p->state == Broken)
+        return "POSIX no such process";
+    if(p != up && !up->kp && strcmp(p->user, up->user) != 0 && !iseve())
+        return "POSIX signal permission denied";
+    if(sig != 0 && (p->pid == 1 || (p->state == Stopped && !p->posixstopped)))
+        return "POSIX signal operation not supported";
+    if(sig != 0)
+        posixsigpost(p, sig);
+    return nil;
+}
+
 long
 sysp9kill(ulong *arg)
 {
     Proc *p;
-    ulong pid = arg[0], sig = arg[1];
-    char *err = nil;
+    long pid = (long)arg[0];
+    ulong sig = arg[1];
+    char *err;
     int slot;
 
     if(sig > P9_NSIG || sig == P9_SIGTHR)
         error(Ebadarg);
-    if((long)pid <= 0 || jobcontrol(sig))
+
+    if(pid == -1)
         error("POSIX signal operation not supported");
+    if(pid < -0x7fffffffL || pid > 0x7fffffffL)
+        error(Ebadarg);
+    if(pid <= 0)
+        return posixgroupkill(-pid, sig);
     slot = procindex(pid);
     if(slot < 0)
         error("POSIX no such process");
 
     p = proctab(slot);
     qlock(&p->debug);
-    if(p->pid != pid || p->kp || p->fgrp == nil || p->rgrp == nil ||
-       p->state == Dead || p->state == Moribund || p->state == Scheding ||
-       p->state == Broken)
-        err = "POSIX no such process";
-    else if(p != up && strcmp(p->user, up->user) != 0 && !iseve())
-        err = "POSIX signal permission denied";
-    else if(sig != 0 && (p->pid == 1 || p->state == Stopped))
-        err = "POSIX signal operation not supported";
-    else if(sig != 0)
-        posixsigpost(p, sig);
+    err = posixkillproc(p, pid, sig);
     qunlock(&p->debug);
     if(err != nil)
         error(err);
     return 0;
+}
+
+long
+sysp9killpg(ulong *arg)
+{
+    if(arg[0] > 0x7fffffffUL || arg[1] > P9_NSIG ||
+       arg[1] == P9_SIGTHR)
+        error(Ebadarg);
+    return posixgroupkill(arg[0], arg[1]);
 }
 
 /* Consume one deliverable signal and install the handler's temporary mask.
@@ -350,6 +379,8 @@ posixsigtake(Proc *p, P9Sigaction *a, uint *old, ulong *trampoline)
         *old = s->suspended ? s->suspendmask : s->blocked;
         s->suspended = 0;
         *trampoline = s->trampoline;
+        if(a->handler == P9_SIG_DFL && posixstopsig(sig))
+            p->posixstopped = sig;
         if(a->handler != P9_SIG_DFL){
             next = s->blocked | a->mask;
             if(!(a->flags & P9_SA_NODEFER))

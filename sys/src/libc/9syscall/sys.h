@@ -75,3 +75,7 @@
 #define P9ALARM		76
 #define P9GETRUSAGE	77
 #define P9NICE		78
+#define P9GETPGID	79
+#define P9SETPGID	80
+#define P9KILLPG	81
+#define P9TTYCTL	82

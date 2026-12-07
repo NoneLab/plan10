@@ -73,6 +73,7 @@ init0(void)
 
     /* Keep the real Plan 9 alarm process used by the original init0(). */
     kproc("alarm", alarmkproc, nil);
+    posixttyinit();
     print("pc64: init0 pid=%lud entering native user mode\n", up->pid);
     touser((void*)(uintptr)initsp);
     panic("pc64: touser returned");
@@ -91,6 +92,7 @@ userinit(void)
         panic("pc64: native initcode does not fit on one page");
 
     p = newproc();
+    posixgroupinit(p);
     p->pgrp = newpgrp();
     p->egrp = smalloc(sizeof(Egrp));
     p->egrp->ref = 1;

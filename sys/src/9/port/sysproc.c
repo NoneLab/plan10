@@ -211,6 +211,7 @@ sysrfork(ulong *arg)
 	wm = up->wired;
 	if(wm)
 		procwired(p, wm->machno);
+	posixgroupfork(p, up);
 	ready(p);
 	sched();
 	return pid;
@@ -553,6 +554,7 @@ execimage(ulong *arg, Execstate *state)
 	up->notify = 0;
 	up->notified = 0;
 	posixsigexec(up);
+	up->posixexeced = 1;
 	up->privatemem = 0;
 	procsetup(up);
 	qunlock(&up->debug);
@@ -862,13 +864,13 @@ sysp9waitany(ulong *arg)
 	ulong pid;
 	int status;
 
-	if(arg[1] > 1)
+	if(arg[1] & ~(ulong)(P9_WNOHANG | P9_WUNTRACED))
 		error(Ebadarg);
 	if(arg[0] != 0){
 		validaddr(arg[0], sizeof(status), 1);
 		validalign(arg[0], sizeof(status));
 	}
-	pid = pwaitflags(nil, arg[1] != 0, &status);
+	pid = pwaitflags(nil, arg[1], &status);
 	if(pid != 0 && arg[0] != 0)
 		*(int*)arg[0] = status;
 	return pid;

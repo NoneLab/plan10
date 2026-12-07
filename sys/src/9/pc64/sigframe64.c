@@ -75,13 +75,30 @@ p9sigdeliverwait(Ureg *ur, int restart)
     if(!posixsigready(up))
         return;
     s = spllo();
-    sig = posixsigtake(up, &a, &old, &trampoline);
-    if(sig == 0){
-        splx(s);
-        return;
+    for(;;){
+        sig = posixsigtake(up, &a, &old, &trampoline);
+        if(sig == 0){
+            splx(s);
+            return;
+        }
+        if(a.handler != P9_SIG_DFL)
+            break;
+        if(!posixstopsig(sig))
+            signalexit(sig);
+        posixsigrestore(up, old);
+        posixjobstop();
+        if(restart){
+            ur->ip -= 2;
+            ur->ax = up->scallnr;
+            restart = 0;
+        }
+        /* Native kill of a stopped Proc uses procctl, not SIGKILL. */
+        if(up->procctl){
+            int level = splhi();
+            procctl(up);
+            splx(level);
+        }
     }
-    if(a.handler == P9_SIG_DFL)
-        signalexit(sig);
 
     /* Leave the interrupted red zone untouched.  The trampoline is
      * entered as a SysV function (RSP mod 16 == 8). */
@@ -96,12 +113,12 @@ p9sigdeliverwait(Ureg *ur, int restart)
 
     memset(&frame, 0, sizeof(frame));
     frame.regs = *ur;
-    /* Only wait-any is restartable today.  Its interrupted path has
-     * not consumed a record.  Re-enter the native int $0x40 instruction
+    /* Wait-any and terminal job-control gates restart only before
+     * consuming data. Re-enter the native int $0x40 instruction
      * after the handler returns, not while kernel locks are held. */
     if(restart && (a.flags & P9_SA_RESTART)){
         frame.regs.ip -= 2;
-        frame.regs.ax = P9WAITANY;
+        frame.regs.ax = up->scallnr;
     }
     frame.mask = old;
     frame.magic = Sigmagic;

@@ -29,13 +29,34 @@ waitpid(pid_t pid, int *status, int options)
         return -1;
     }
     /* Native wait-any is sufficient for the initial ksh reaper.
-     * No PID selection, group wait, or stopped-child events yet.
-     * WUNTRACED is accepted for ksh; only termination is reported. */
+     * No PID selection or group wait yet. WUNTRACED observes a
+     * stopped child without consuming its native termination record. */
     if (pid != -1) {
         errno = ENOTSUP;
         return -1;
     }
     return (pid_t)__lib10c_sysresult(P9_CALL(P9WAITANY,
-        status, (options & WNOHANG) != 0, 0, 0, 0));
+        status, options, 0, 0, 0));
 }
 DEF_STRONG(waitpid);
+
+pid_t
+getpgid(pid_t pid)
+{
+    return (pid_t)__lib10c_sysresult(P9_CALL(P9GETPGID, pid, 0, 0, 0, 0));
+}
+DEF_STRONG(getpgid);
+
+pid_t
+getpgrp(void)
+{
+    return getpgid(0);
+}
+DEF_STRONG(getpgrp);
+
+int
+setpgid(pid_t pid, pid_t pgid)
+{
+    return (int)__lib10c_sysresult(P9_CALL(P9SETPGID, pid, pgid, 0, 0, 0));
+}
+DEF_STRONG(setpgid);

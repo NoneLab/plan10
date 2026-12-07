@@ -635,6 +635,11 @@ newproc(void)
 	p->mach = 0;
 	p->qnext = 0;
 	p->nchild = 0;
+	p->posixpgid = 0;
+	p->posixexeced = 0;
+	p->posixstopped = 0;
+	p->posixstopstatus = 0;
+	p->posixnstop = 0;
 	p->posixumask = 022;
 	posixsiginit(p);
 	memset(p->posixchildtime, 0, sizeof(p->posixchildtime));
@@ -1134,6 +1139,8 @@ pexit(char *exitstr, int freemem)
 	if(pt)
 		pt(up, SDead, 0);
 
+	posixgroupexit(up);
+
 	/* nil out all the resources under lock (free later) */
 	qlock(&up->debug);
 	fgrp = up->fgrp;
@@ -1198,6 +1205,10 @@ pexit(char *exitstr, int freemem)
 		if(p->pid == up->parentpid && p->state != Broken &&
 		   p->fgrp != nil && p->rgrp != nil) {
 			p->nchild--;
+			if(up->posixstopstatus){
+				up->posixstopstatus = 0;
+				p->posixnstop--;
+			}
 			p->time[TCUser] += utime;
 			p->time[TCSys] += stime;
 			/*
@@ -1268,6 +1279,92 @@ pexit(char *exitstr, int freemem)
 	panic("pexit");
 }
 
+/*
+ * Called at a userspace return boundary, with no syscall locks held.
+ * The signal selector marked the stop under Proc.debug. CONT or KILL
+ * may cancel it while we notify the parent. Recheck before scheduling.
+ */
+void
+posixjobstop(void)
+{
+    Proc *p = up->parent;
+    char *state;
+    int s, notify = 0, report = 0;
+
+    if(p != nil && up->parentpid != 0){
+        qlock(&p->debug);
+        lock(&p->exl);
+        if(p->pid == up->parentpid && p->fgrp != nil && p->rgrp != nil &&
+           up->posixstopped){
+            if(up->posixstopstatus == 0)
+                p->posixnstop++;
+            up->posixstopstatus = (up->posixstopped << 8) | 0x7f;
+            report = 1;
+            notify = !(p->posixsig.action[P9_SIGCHLD-1].flags & P9_SA_NOCLDSTOP);
+        }
+        unlock(&p->exl);
+        if(notify)
+            posixsigpost(p, P9_SIGCHLD);
+        if(report)
+            wakeup(&p->waitr);
+        qunlock(&p->debug);
+    }
+
+    qlock(&up->debug);
+    if(up->posixstopped){
+        /* pc64 is UP. Disable interrupts across the stop/dispatch
+         * transition so CONT cannot queue us before we have stopped. */
+        s = splhi();
+        state = up->psstate;
+        up->psstate = "Job stopped";
+        if(up->pdbg){
+            wakeup(&up->pdbg->sleep);
+            up->pdbg = nil;
+        }
+        qunlock(&up->debug);
+        up->state = Stopped;
+        sched();
+        up->psstate = state;
+        splx(s);
+    }else
+        qunlock(&up->debug);
+
+    /* A native /proc start can also release an existing Stopped Proc. */
+    qlock(&up->debug);
+    up->posixstopped = 0;
+    qunlock(&up->debug);
+}
+
+static int
+hasposixwaitq(void *x)
+{
+    Proc *p = x;
+    return p->posixnstop != 0 || p->waitq != nil || p->nchild == 0;
+}
+
+/* Only POSIX WUNTRACED consumes a stop report. Native await sees
+ * termination records only, with exactly its existing wait ABI. */
+static ulong
+waitstopped(Proc *parent, int *status)
+{
+    Proc *p;
+    int i;
+
+    if(parent->posixnstop == 0)
+        return 0;
+    for(i = 0; i < conf.nproc; i++){
+        p = proctab(i);
+        if(p->parentpid == parent->pid && p->posixstopstatus){
+            *status = p->posixstopstatus;
+            p->posixstopstatus = 0;
+            parent->posixnstop--;
+            return p->pid;
+        }
+    }
+    panic("posix stopped-child count");
+    return 0;
+}
+
 int
 haswaitq(void *x)
 {
@@ -1280,7 +1377,7 @@ haswaitq(void *x)
 /* One wait queue serves both native and POSIX callers.  An empty
  * queue after auto-reap is ECHILD, not a null record to dequeue. */
 ulong
-pwaitflags(Waitmsg *w, int nohang, int *status)
+pwaitflags(Waitmsg *w, int options, int *status)
 {
 	ulong cpid;
 	Waitq *wq;
@@ -1295,6 +1392,12 @@ pwaitflags(Waitmsg *w, int nohang, int *status)
 
 	for(;;){
 		lock(&up->exl);
+		if((options & P9_WUNTRACED) && (cpid = waitstopped(up, status)) != 0){
+			unlock(&up->exl);
+			qunlock(&up->qwaitr);
+			poperror();
+			return cpid;
+		}
 		wq = up->waitq;
 		if(wq != nil){
 			up->waitq = wq->next;
@@ -1309,12 +1412,12 @@ pwaitflags(Waitmsg *w, int nohang, int *status)
 			error(Enochild);
 		}
 		unlock(&up->exl);
-		if(nohang){
+		if(options & P9_WNOHANG){
 			qunlock(&up->qwaitr);
 			poperror();
 			return 0;
 		}
-		sleep(&up->waitr, haswaitq, up);
+		sleep(&up->waitr, (options & P9_WUNTRACED) ? hasposixwaitq : haswaitq, up);
 	}
 
 	qunlock(&up->qwaitr);

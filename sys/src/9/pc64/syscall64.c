@@ -26,6 +26,7 @@ p9_amd64_syscall(Ureg* ur)
     up->insyscall = 1;
     up->nerrlab = 0;
     up->posixsig.waitintr = 0;
+    up->posixsig.jobrestart = 0;
     m->syscall++;
     ret = -1;
 
@@ -55,10 +56,12 @@ p9_amd64_syscall(Ureg* ur)
     if(up->nerrlab != 0)
         panic("pc64: syscall unbalanced error stack");
 
-    restart = scallnr == P9WAITANY && ret < 0 &&
-        up->posixsig.waitintr && strcmp(up->syserrstr, Eintr) == 0 &&
+    restart = ret < 0 &&
+        ((scallnr == P9WAITANY && up->posixsig.waitintr) ||
+         up->posixsig.jobrestart) && strcmp(up->syserrstr, Eintr) == 0 &&
         ur->ip >= UTZERO+2;
     up->posixsig.waitintr = 0;
+    up->posixsig.jobrestart = 0;
 
     /* sigreturn has already restored the interrupted AX. */
     if (scallnr != P9SIGRETURN || ret < 0)
