@@ -637,6 +637,9 @@ newproc(void)
 	p->nchild = 0;
 	p->posixumask = 022;
 	posixsiginit(p);
+	memset(p->posixchildtime, 0, sizeof(p->posixchildtime));
+	p->posixnice = 0;
+	p->posixnicebase = PriNormal;
 	alarminit(p);
 	p->nwait = 0;
 	p->waitq = 0;
@@ -731,6 +734,7 @@ procpriority(Proc *p, int pri, int fixed)
 		pri = Npriq - 1;
 	else if(pri < 0)
 		pri = 0;
+	p->posixnicebase = -1;	/* native priority overrides the POSIX view */
 	p->basepri = pri;
 	p->priority = pri;
 	if(fixed){
@@ -1175,6 +1179,8 @@ pexit(char *exitstr, int freemem)
 
 		wq->w.pid = up->pid;
 		wq->status = waitstatus(exitstr, up->posixsig.termsig);
+		wq->posixtime[0] = up->time[TUser] + up->posixchildtime[0];
+		wq->posixtime[1] = up->time[TSys] + up->posixchildtime[1];
 		utime = up->time[TUser] + up->time[TCUser];
 		stime = up->time[TSys] + up->time[TCSys];
 		wq->w.time[TUser] = tk2ms(utime);
@@ -1293,6 +1299,8 @@ pwaitflags(Waitmsg *w, int nohang, int *status)
 		if(wq != nil){
 			up->waitq = wq->next;
 			up->nwait--;
+			up->posixchildtime[0] += wq->posixtime[0];
+			up->posixchildtime[1] += wq->posixtime[1];
 			unlock(&up->exl);
 			break;
 		}

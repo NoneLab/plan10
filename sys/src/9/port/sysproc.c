@@ -202,6 +202,8 @@ sysrfork(ulong *arg)
 	 *  (i.e. has bad properties) and has to be discarded.
 	 */
 	flushmmu();
+	p->posixnice = up->posixnice;
+	p->posixnicebase = up->posixnicebase;
 	p->basepri = up->basepri;
 	p->priority = up->basepri;
 	p->fixedpri = up->fixedpri;

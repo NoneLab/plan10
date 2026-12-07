@@ -73,3 +73,5 @@
 #define P9SIGRETURN	74
 #define P9SIGSUSPEND	75
 #define P9ALARM		76
+#define P9GETRUSAGE	77
+#define P9NICE		78

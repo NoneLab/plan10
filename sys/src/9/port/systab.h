@@ -71,6 +71,8 @@ Syscall sysp9sigpending;
 Syscall sysp9kill;
 Syscall sysp9sigsuspend;
 Syscall sysp9alarm;
+Syscall sysp9getrusage;
+Syscall sysp9nice;
 #ifdef PTE_NOEXEC
 Syscall sysp9sigreturn;
 #endif
@@ -153,6 +155,8 @@ Syscall *systab[]={
 	[P9KILL]	sysp9kill,
 	[P9SIGSUSPEND]	sysp9sigsuspend,
 	[P9ALARM]	sysp9alarm,
+	[P9GETRUSAGE]	sysp9getrusage,
+	[P9NICE]		sysp9nice,
 #ifdef PTE_NOEXEC
 	[P9SIGRETURN]	sysp9sigreturn,
 #endif
@@ -235,6 +239,8 @@ char *sysctab[]={
 	[P9KILL]	"Kill",
 	[P9SIGSUSPEND]	"Sigsuspend",
 	[P9ALARM]	"Posixalarm",
+	[P9GETRUSAGE]	"Getrusage",
+	[P9NICE]		"Nice",
 #ifdef PTE_NOEXEC
 	[P9SIGRETURN]	"Sigreturn",
 #endif

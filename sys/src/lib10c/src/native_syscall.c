@@ -49,6 +49,8 @@ __lib10c_sysresult(long result)
         { "seek on a stream", ESPIPE },
         { "seek in directory", ESPIPE },
         { "permission denied", EACCES },
+        { "POSIX priority permission denied", EPERM },
+        { "POSIX priority operation not supported", ENOTSUP },
         { "mounted directory forbids creation", EACCES },
         { "exec header invalid", ENOEXEC },
         { "POSIX environment too large", E2BIG },

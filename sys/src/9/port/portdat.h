@@ -661,6 +661,7 @@ struct Waitq
 {
 	Waitmsg	w;
 	int	status;		/* POSIX view; native Waitmsg is unchanged */
+	uvlong	posixtime[2];	/* own + waited descendants, in ticks */
 	Waitq	*next;
 };
 
@@ -817,6 +818,9 @@ struct Proc
 	uint	posixumask;		/* applied only by POSIX creation wrappers */
 	Posixsig posixsig;		/* independent of native Note state */
 	ulong	time[6];	/* User, Sys, Real; child U, S, R */
+	uvlong	posixchildtime[2];	/* consumed Waitq records, exl */
+	int	posixnice;
+	int	posixnicebase;	/* native priority at last POSIX change */
 
 	uvlong	kentry;		/* Kernel entry time stamp (for profiling) */
 	/*

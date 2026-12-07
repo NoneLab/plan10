@@ -441,6 +441,8 @@ LOCAL_SRC_FILES += \
     src/native_process.c \
     src/native_exec.c \
     src/native_runtime.c \
+    src/native_identity.c \
+    src/native_resource.c \
     amd64/context.S \
     ../libc/amd64/syscall.S
 

@@ -308,3 +308,56 @@ alarm-check: $(BUILD_DIR)/tests/alarm-host
 	@echo "Native/POSIX alarm queue host test: PASS"
 
 check: alarm-check
+
+# POSIX identity / credential policy and resource accounting (Phase 4).
+include $(CLEAR_VARS)
+LOCAL_MODULE := posix-identity
+LOCAL_TARGET := userspace
+LOCAL_SRC_FILES := lib10c_posix_identity.c
+LOCAL_OBJ_DIR := $(BUILD_DIR)/obj/posix-identity
+LOCAL_CFLAGS := $(BOOT64_USER_CFLAGS) -nostdlibinc
+LOCAL_CRT := crt0-lib10c-amd64
+LOCAL_SYSTEM_STATIC_LIBRARIES := lib10c
+ifeq ($(POSIX_IDENTITY_TEST),1)
+LOCAL_INSTALL_IMAGE := kfs
+LOCAL_INSTALL_PATH := /bin
+endif
+include $(BUILD_USER_EXECUTABLE)
+
+.PHONY: posix-identity-build
+posix-identity-build: $(LOCAL_BUILT_MODULE)
+
+include $(CLEAR_VARS)
+LOCAL_MODULE := posix-resource
+LOCAL_TARGET := userspace
+LOCAL_SRC_FILES := lib10c_posix_resource.c
+LOCAL_OBJ_DIR := $(BUILD_DIR)/obj/posix-resource
+LOCAL_CFLAGS := $(BOOT64_USER_CFLAGS) -nostdlibinc
+LOCAL_CRT := crt0-lib10c-amd64
+LOCAL_SYSTEM_STATIC_LIBRARIES := lib10c
+ifeq ($(POSIX_RESOURCE_TEST),1)
+LOCAL_INSTALL_IMAGE := kfs
+LOCAL_INSTALL_PATH := /bin
+endif
+include $(BUILD_USER_EXECUTABLE)
+
+.PHONY: posix-resource-build
+posix-resource-build: $(LOCAL_BUILT_MODULE)
+
+$(BUILD_DIR)/tests/posixidmap-host: tests/amd64/posixidmap_host.c sys/src/lib10c/src/native_idmap.h
+	@mkdir -p "$(dir $@)"
+	$(CLANG) -std=c11 -O2 -Wall -Wextra "$<" -o "$@"
+
+$(BUILD_DIR)/tests/posixresource-host: tests/amd64/posixresource_host.c sys/src/9/port/posixresource.c sys/src/9/port/portdat.h sys/src/libc/9syscall/posixresource.h
+	@mkdir -p "$(dir $@)"
+	$(CLANG) $(HOST_TEST_FLAGS) "$<" -o "$@"
+
+.PHONY: posixidentity-check posixresource-check
+posixidentity-check: $(BUILD_DIR)/tests/posixidmap-host
+	$(BUILD_DIR)/tests/posixidmap-host
+
+posixresource-check: $(BUILD_DIR)/tests/posixresource-host
+	$(BUILD_DIR)/tests/posixresource-host
+	@echo "POSIX resource host test: PASS"
+
+check: posixidentity-check posixresource-check
