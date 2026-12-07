@@ -213,3 +213,32 @@ include $(BUILD_USER_EXECUTABLE)
 
 .PHONY: posix-exec-build
 posix-exec-build: $(LOCAL_BUILT_MODULE)
+
+# POSIX signal disposition/mask regression (Phase 3.1).
+include $(CLEAR_VARS)
+LOCAL_MODULE := posix-signal
+LOCAL_TARGET := userspace
+LOCAL_SRC_FILES := lib10c_posix_signal.c
+LOCAL_OBJ_DIR := $(BUILD_DIR)/obj/posix-signal
+LOCAL_CFLAGS := $(BOOT64_USER_CFLAGS) -nostdlibinc
+LOCAL_CRT := crt0-lib10c-amd64
+LOCAL_SYSTEM_STATIC_LIBRARIES := lib10c
+ifeq ($(POSIX_SIGNAL_TEST),1)
+LOCAL_INSTALL_IMAGE := kfs
+LOCAL_INSTALL_PATH := /bin
+endif
+include $(BUILD_USER_EXECUTABLE)
+
+.PHONY: posix-signal-build
+posix-signal-build: $(LOCAL_BUILT_MODULE)
+
+$(BUILD_DIR)/tests/posixsignal-host: tests/amd64/posixsignal_host.c sys/src/9/port/posixsignal.c sys/src/9/port/portdat.h sys/src/libc/9syscall/posixsignal.h
+	@mkdir -p "$(dir $@)"
+	$(CLANG) $(HOST_TEST_FLAGS) tests/amd64/posixsignal_host.c sys/src/9/port/posixsignal.c -o "$@"
+
+.PHONY: posixsignal-check
+posixsignal-check: $(BUILD_DIR)/tests/posixsignal-host
+	$(BUILD_DIR)/tests/posixsignal-host
+	@echo "POSIX signal state host test: PASS"
+
+check: posixsignal-check

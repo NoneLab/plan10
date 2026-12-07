@@ -232,6 +232,9 @@ void		pio(Segment *, ulong, ulong, Page **);
 #define		poperror()		up->nerrlab--
 void		portcountpagerefs(ulong*, int);
 int		postnote(Proc*, int, char*, int);
+void		posixsiginit(Proc*);
+void		posixsigfork(Proc*, Proc*);
+void		posixsigexec(Proc*);
 int		pprint(char*, ...);
 int		preempted(void);
 void		prflush(void);

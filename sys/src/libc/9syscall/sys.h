@@ -66,3 +66,6 @@
 #define P9OPEN		67
 #define P9EXECVE	68
 #define P9ENVREAD	69
+#define P9SIGACTION	70
+#define P9SIGMASK	71
+#define P9SIGPENDING	72

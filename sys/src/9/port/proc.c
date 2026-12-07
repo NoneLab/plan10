@@ -636,6 +636,7 @@ newproc(void)
 	p->qnext = 0;
 	p->nchild = 0;
 	p->posixumask = 022;
+	posixsiginit(p);
 	p->nwait = 0;
 	p->waitq = 0;
 	p->parent = 0;

@@ -109,6 +109,7 @@ typedef int    Devgen(Chan*, char*, Dirtab*, int, int, Dir*);
 #endif
 
 #include <fcall.h>
+#include "../../libc/9syscall/posixsignal.h"
 
 #define HOWMANY(x, y)	(((x)+((y)-1))/(y))
 #define ROUNDUP(x, y)	(HOWMANY((x), (y))*(y))	/* ceiling */
@@ -751,6 +752,15 @@ struct Schedq
 	int	n;
 };
 
+/* POSIX state belongs to a Proc, not to the namespace or note group. */
+typedef struct Posixsig Posixsig;
+struct Posixsig
+{
+    P9Sigaction action[P9_NSIG];
+    uint blocked;
+    uint pending;
+};
+
 struct Proc
 {
 	Label	sched;		/* known to l.s */
@@ -789,6 +799,7 @@ struct Proc
 
 	ulong	parentpid;
 	uint	posixumask;		/* applied only by POSIX creation wrappers */
+	Posixsig posixsig;		/* independent of native Note state */
 	ulong	time[6];	/* User, Sys, Real; child U, S, R */
 
 	uvlong	kentry;		/* Kernel entry time stamp (for profiling) */

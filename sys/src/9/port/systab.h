@@ -65,6 +65,9 @@ Syscall sysp9unlink;
 Syscall sysp9open;
 Syscall sysp9execve;
 Syscall sysp9envread;
+Syscall sysp9sigaction;
+Syscall sysp9sigmask;
+Syscall sysp9sigpending;
 Syscall	sysdeath;
 #ifdef PTE_NOEXEC
 Syscall sysp9vmmap;
@@ -138,6 +141,9 @@ Syscall *systab[]={
 	[P9OPEN]	sysp9open,
 	[P9EXECVE]	sysp9execve,
 	[P9ENVREAD]	sysp9envread,
+	[P9SIGACTION]	sysp9sigaction,
+	[P9SIGMASK]	sysp9sigmask,
+	[P9SIGPENDING]	sysp9sigpending,
 #ifdef PTE_NOEXEC
 	[P9VMMAP]	 sysp9vmmap,
 	[P9VMPROTECT]	 sysp9vmprotect,
@@ -211,6 +217,9 @@ char *sysctab[]={
 	[P9OPEN]	"Posixopen",
 	[P9EXECVE]	"Execve",
 	[P9ENVREAD]	"Envread",
+	[P9SIGACTION]	"Sigaction",
+	[P9SIGMASK]	"Sigmask",
+	[P9SIGPENDING]	"Sigpending",
 #ifdef PTE_NOEXEC
 	[P9VMMAP]	 "Vmmap",
 	[P9VMPROTECT]	 "Vmprotect",

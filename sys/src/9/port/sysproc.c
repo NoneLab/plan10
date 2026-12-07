@@ -90,6 +90,7 @@ sysrfork(ulong *arg)
 
 	p = newproc();
 	p->posixumask = up->posixumask;
+	posixsigfork(p, up);
 
 	p->fpsave = up->fpsave;
 	p->scallnr = up->scallnr;
@@ -550,6 +551,7 @@ execimage(ulong *arg, Execstate *state)
 	up->nnote = 0;
 	up->notify = 0;
 	up->notified = 0;
+	posixsigexec(up);
 	up->privatemem = 0;
 	procsetup(up);
 	qunlock(&up->debug);
